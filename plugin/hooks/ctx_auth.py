@@ -49,7 +49,7 @@ SCOPE = 'context:read context:write context:promote offline_access'
 PLACEHOLDER = 'login-required'  # what `header` sends when there is no token: see the module docstring
 HTTP_SECONDS = 4
 REFRESH_BEFORE = 60  # refresh when the access token has less than this many seconds left
-LOGIN_SECONDS = 300
+LOGIN_SECONDS = int(os.environ.get('CTXSYNC_LOGIN_SECONDS') or 300)  # how long login waits for the browser; tests shorten it
 SERVICE = 'context-sync'  # keychain service name; the account is the server URL
 
 
@@ -252,8 +252,12 @@ def login():
     # (webbrowser waits for one) would otherwise wait on a callback nobody serves.
     listener = threading.Thread(target=serve, daemon=True)
     listener.start()
-    with contextlib.suppress(Exception):  # no browser here: the printed address is the way
-        webbrowser.open(url)
+
+    def open_browser():
+        with contextlib.suppress(Exception):  # no browser here: the printed address is the way
+            webbrowser.open(url)
+    # webbrowser waits for a BROWSER command to exit, and one that never does would hold the login past the deadline.
+    threading.Thread(target=open_browser, daemon=True).start()
     listener.join(max(0, deadline - time.time()))
     httpd.server_close()
     got = _Callback.got
