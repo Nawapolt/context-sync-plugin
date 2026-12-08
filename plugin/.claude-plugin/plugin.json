@@ -1,0 +1,30 @@
+{
+  "name": "context-sync",
+  "version": "0.13.0",
+  "description": "Shared project context for a team's AI sessions: the MCP connection, the project map at session start, and the rules for what to keep and hand off.",
+  "author": { "name": "Nawapol Tanwiboon" },
+  "homepage": "https://ctx.nawapolt.com",
+  "repository": "https://github.com/Nawapolt/context-sync-plugin",
+  "license": "MIT",
+  "privacyPolicyUrl": "https://ctx.nawapolt.com/en/privacy/",
+  "userConfig": {
+    "project": {
+      "type": "string",
+      "title": "Project slug",
+      "description": "Which project's map to show at session start in a folder that is not bound to a project (a bound folder shows its own). Leave empty if you are in one project; if you are in several and leave it empty, the session start lists them to choose from.",
+      "default": ""
+    },
+    "url": {
+      "type": "string",
+      "title": "Server",
+      "description": "The context-sync server. Change it only if you were told to.",
+      "default": "https://ctx.nawapolt.com"
+    },
+    "capture": {
+      "type": "boolean",
+      "title": "Quiet capture",
+      "description": "In a folder bound to a project, note what the team should know when a conversation is compacted or ends (a small model reads it, on your plan), and the files you make or change. Nothing is sent until you choose. Off: none of this happens; sharing on request still works.",
+      "default": true
+    }
+  }
+}

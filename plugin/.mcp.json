@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "context-sync": {
+      "type": "http",
+      "url": "${user_config.url}/mcp",
+      "headersHelper": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/ctx_auth.py\" header"
+    }
+  }
+}

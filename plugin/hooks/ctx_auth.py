@@ -1,0 +1,379 @@
+#!/usr/bin/env python3
+"""The plugin's login to the context-sync server (re-design PR 3a): OAuth once in the browser, then one token for
+both MCP (`.mcp.json` headersHelper runs `header`) and the hooks (`token`, or access_token() when imported).
+
+  login   register this machine as an OAuth client, open the consent page, keep the tokens
+  header  print {"Authorization": "Bearer ..."} for Claude Code's headersHelper
+  token   print the access token (hooks); nothing and exit 1 when not logged in, exit 3 when logged in but
+          no token can be had now (offline)
+          --refused: the token on stdin got a 401, refresh now (forgets the login if that is refused too)
+  logout  revoke (best effort) and forget the tokens
+  status  logged in or not, and until when; never the token
+
+Measured 8 Dec 2026 (CLI 2.1.339, prod), and what each fact decided here:
+- A helper that prints no Authorization makes Claude Code offer its OWN OAuth, whose token the hooks never see.
+  So when not logged in, `header` prints a placeholder Bearer: the server refuses it and nothing else logs in.
+- Claude Code gives the helper about 10 s, then drops it. One refresh is one request with HTTP_SECONDS.
+- Every refresh rotates the refresh token, and a second use of the old one makes the server delete the whole
+  token family (user logged out). Hooks and MCP run at the same time, so read, refresh and write happen under one
+  file lock, and the token is read again once the lock is held.
+- The token must be issued for the server's MCP resource. It is read from the protected-resource metadata, not
+  built from the URL: the server answers on more than one host, and a token for another host is refused.
+- macOS keychain: `security -i` with the command on stdin keeps a long value whole and out of argv (`-w` on stdin
+  cuts at 128 characters; `-w <value>` shows in `ps`). The value is hex, so it needs no quoting.
+
+Python standard library only: the plugin has no install step.
+"""
+import base64
+import contextlib
+import fcntl
+import hashlib
+import http.server
+import json
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import webbrowser
+from pathlib import Path
+
+SERVER = 'https://ctx.nawapolt.com'  # plugin.json's url default; an unset option arrives empty
+USER_AGENT = 'context-sync-plugin'  # Cloudflare refuses Python's own (error 1010, measured 5 Dec 2026)
+SCOPE = 'context:read context:write context:promote offline_access'
+PLACEHOLDER = 'login-required'  # what `header` sends when there is no token: see the module docstring
+HTTP_SECONDS = 4
+REFRESH_BEFORE = 60  # refresh when the access token has less than this many seconds left
+LOGIN_SECONDS = 300
+SERVICE = 'context-sync'  # keychain service name; the account is the server URL
+
+
+class Dead(Exception):
+    """The server refused the refresh token: it is used up or revoked, so logging in again is the only way."""
+
+
+def server():
+    return (os.environ.get('CLAUDE_PLUGIN_OPTION_URL') or SERVER).rstrip('/')
+
+
+# --- storage: one JSON object per server URL
+
+def _file():
+    return Path(os.environ.get('CTXSYNC_CREDENTIALS_FILE') or Path.home() / '.config' / 'context-sync' / 'credentials.json')
+
+
+def _keychain():
+    return sys.platform == 'darwin' and not os.environ.get('CTXSYNC_CREDENTIALS_FILE')
+
+
+def load(srv):
+    if _keychain():
+        try:  # a slow keychain, or an entry this script did not write, reads as no login
+            r = subprocess.run(['security', 'find-generic-password', '-s', SERVICE, '-a', srv, '-w'],
+                               capture_output=True, text=True, timeout=5)
+            return json.loads(bytes.fromhex(r.stdout.strip()).decode()) if r.returncode == 0 else None
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return None
+    try:
+        return json.loads(_file().read_text(encoding='utf-8')).get(srv)
+    except (OSError, ValueError):
+        return None
+
+
+def save(srv, cred):
+    if _keychain():
+        value = json.dumps(cred).encode().hex()
+        subprocess.run(['security', '-i'], input=f'add-generic-password -U -s "{SERVICE}" -a "{srv}" -w {value}\n',
+                       capture_output=True, text=True, timeout=5)
+        if load(srv) != cred:  # `security -i` exits 0 whatever its commands did
+            raise RuntimeError('could not write the keychain')
+        return
+    f = _file()
+    f.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        allc = json.loads(f.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        allc = {}
+    if cred is None:
+        allc.pop(srv, None)
+    else:
+        allc[srv] = cred
+    tmp = f.with_name(f.name + '.tmp')
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as out:
+        json.dump(allc, out)
+    os.replace(tmp, f)
+
+
+def forget(srv):
+    if _keychain():
+        subprocess.run(['security', 'delete-generic-password', '-s', SERVICE, '-a', srv],
+                       capture_output=True, timeout=5)
+    else:
+        save(srv, None)
+
+
+@contextlib.contextmanager
+def locked():
+    d = _file().parent
+    d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(d / 'auth.lock', 'a') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+# --- HTTP
+
+def _request(url, form=None, body=None):
+    headers = {'User-Agent': USER_AGENT, 'Accept': 'application/json'}
+    data = None
+    if form is not None:
+        data, headers['Content-Type'] = urllib.parse.urlencode(form).encode(), 'application/x-www-form-urlencoded'
+    elif body is not None:
+        data, headers['Content-Type'] = json.dumps(body).encode(), 'application/json'
+    with urllib.request.urlopen(urllib.request.Request(url, data, headers), timeout=HTTP_SECONDS) as r:
+        return json.loads(r.read().decode() or '{}')
+
+
+def _tokens(cred, answer):
+    """The stored credential after a token answer; the refresh token is kept when the answer has none."""
+    return {**cred, 'access_token': answer['access_token'],
+            'refresh_token': answer.get('refresh_token') or cred.get('refresh_token'),
+            'expires_at': int(time.time()) + int(answer.get('expires_in', 3600))}
+
+
+def refresh(cred):
+    if not cred.get('refresh_token'):
+        raise Dead('no refresh token')
+    try:
+        answer = _request(cred['token_endpoint'], form={
+            'grant_type': 'refresh_token', 'refresh_token': cred['refresh_token'], 'client_id': cred['client_id']})
+    except urllib.error.HTTPError as e:
+        if e.code in (400, 401):  # invalid_grant / invalid_client: the token or the client is gone
+            raise Dead(f'refresh refused ({e.code})') from e
+        raise
+    return _tokens(cred, answer)
+
+
+def access_token(refused=None):
+    """A usable access token, refreshed when it is about to expire; None when not logged in or it cannot be had.
+    `refused`: a token the server just answered 401 to (revoked on the web while unexpired): refresh now, and a
+    refresh the server also refuses forgets the login, so the next session asks to log in again."""
+    srv = server()
+    cred = load(srv)
+    if not cred:
+        return None
+    fresh = lambda c: c['expires_at'] - time.time() > REFRESH_BEFORE and c['access_token'] != refused
+    if fresh(cred):
+        return cred['access_token']
+    with locked():
+        cred = load(srv)  # another process may have refreshed while this one waited
+        if not cred:
+            return None
+        if fresh(cred):
+            return cred['access_token']
+        try:
+            new = refresh(cred)
+        except Dead:
+            forget(srv)
+            return None
+        except (OSError, ValueError):  # offline or a bad answer: keep the tokens, use the access token while it lasts
+            return cred['access_token'] if cred['expires_at'] > time.time() and cred['access_token'] != refused else None
+        save(srv, new)
+        return new['access_token']
+
+
+# --- login
+
+def _metadata(srv):
+    pr = _request(f'{srv}/.well-known/oauth-protected-resource/mcp')
+    issuer = urllib.parse.urlsplit(pr['authorization_servers'][0])
+    md = _request(f'{issuer.scheme}://{issuer.netloc}/.well-known/oauth-authorization-server{issuer.path}')
+    return pr['resource'], md
+
+
+PRODUCT = 'Tablekeep'  # the web's product name (web/app/app.config.ts), a working name for now
+
+# The page the browser lands on after the consent page, in the product's CI (web/app/assets/tokens.css: canvas
+# #F3F2EF, ink #121212, white card, the logo mark). Always light: the web is light unless a person picked dark,
+# a choice kept in that site's browser storage, which this 127.0.0.1 page cannot read. Self-contained: it is served by this script
+# on 127.0.0.1, so no font or file is fetched; Geist and Noto Sans Thai are used when installed.
+PAGE = """<!doctype html><html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{title} · {product}</title><style>
+:root{{--bg:#F3F2EF;--surface:#FFF;--ink:#121212;--ink-2:#4B4843;--ink-3:#6B6761;--line:#E4E1DB;--on-ink:#FFF;--accent:#2E5BFF;
+--tone:{tone};--tone-soft:{tone_soft};color-scheme:light}}
+*{{box-sizing:border-box;margin:0}}
+body{{min-height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);
+font-family:"Geist Variable","Geist","Noto Sans Thai Variable","Noto Sans Thai",system-ui,sans-serif;-webkit-font-smoothing:antialiased}}
+header{{padding:22px clamp(20px,4vw,56px)}}
+.logo{{display:inline-flex;align-items:center;gap:10px;font-weight:700;font-size:19px;letter-spacing:-.02em}}
+.mark{{width:30px;height:30px;border-radius:10px;background:var(--ink);position:relative}}
+.mark::before,.mark::after{{content:"";position:absolute;left:7px;right:7px;height:2.5px;border-radius:2px;background:var(--on-ink)}}
+.mark::before{{top:10px}}.mark::after{{top:17px;right:12px}}
+.mark i{{position:absolute;right:-3px;top:-3px;width:11px;height:11px;border-radius:50%;background:var(--accent);border:2px solid var(--bg)}}
+main{{flex:1;display:grid;place-items:center;padding:24px 20px 72px}}
+.card{{width:min(460px,100%);background:var(--surface);border:1px solid var(--line);border-radius:24px;padding:36px 32px;text-align:center}}
+.badge{{width:56px;height:56px;margin:0 auto 20px;border-radius:50%;display:grid;place-items:center;background:var(--tone-soft);color:var(--tone)}}
+h1{{font-size:24px;font-weight:800;letter-spacing:-.01em;line-height:1.3}}
+p{{margin-top:10px;color:var(--ink-2);font-size:15px;line-height:1.6}}
+.en{{margin-top:22px;padding-top:18px;border-top:1px solid var(--line);color:var(--ink-3);font-size:13px}}
+code{{font-family:"Geist Mono Variable","Geist Mono",ui-monospace,monospace;font-size:.92em;overflow-wrap:anywhere}}
+.corner{{position:fixed;right:0;bottom:0;width:min(420px,60vw);height:min(320px,45vh);pointer-events:none;opacity:.075;
+-webkit-mask-image:radial-gradient(circle at 100% 100%,#000 30%,transparent 75%);mask-image:radial-gradient(circle at 100% 100%,#000 30%,transparent 75%)}}
+</style>
+<header><span class="logo"><span class="mark"><i></i></span><span>{product}</span></span></header>
+<main><div class="card"><div class="badge">{icon}</div><h1>{title}</h1><p>{body}</p><p class="en">{en}</p></div></main>
+<svg class="corner" aria-hidden="true"><defs><pattern id="iso" width="34.64" height="20" patternUnits="userSpaceOnUse">
+<path d="M0 0L34.64 20M34.64 0L0 20M0 0V20" stroke="currentColor" stroke-width=".75" fill="none"/></pattern></defs>
+<rect width="100%" height="100%" fill="url(#iso)"/></svg></html>"""
+OK_ICON = '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>'
+FAIL_ICON = '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 7v6M12 17h.01"/></svg>'
+
+
+def page(ok):
+    if ok:
+        return PAGE.format(product=PRODUCT, tone='#2F7D4B', tone_soft='#E5F2E8', icon=OK_ICON,
+                           title='อนุมัติแล้ว', body='กลับไปที่ Claude Code ได้เลย ล็อกอินจะเสร็จที่นั่น ปิดแท็บนี้ได้',
+                           en='Approved. Go back to Claude Code, where the login finishes. You can close this tab.')
+    return PAGE.format(product=PRODUCT, tone='#A93B25', tone_soft='#FBE7E2', icon=FAIL_ICON,
+                       title='ล็อกอินไม่สำเร็จ', body='กลับไปที่ Claude Code แล้วพิมพ์ <code>/context-sync:login</code> อีกครั้ง',
+                       en='The login did not go through. Go back to Claude Code and type <code>/context-sync:login</code> again.')
+
+
+class _Callback(http.server.BaseHTTPRequestHandler):
+    got = None
+    state = None  # this login's state: the page says logged in only for its own answer with a code
+
+    def do_GET(self):
+        url = urllib.parse.urlsplit(self.path)
+        if url.path != '/callback':
+            self.send_response(404)
+            self.end_headers()
+            return
+        got = dict(urllib.parse.parse_qsl(url.query))
+        type(self).got = got
+        body = page('code' in got and got.get('state') == type(self).state).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def login():
+    srv = server()
+    resource, md = _metadata(srv)
+    httpd = http.server.HTTPServer(('127.0.0.1', 0), _Callback)
+    redirect = f'http://127.0.0.1:{httpd.server_address[1]}/callback'
+    client = _request(md['registration_endpoint'], body={
+        'client_name': f'Claude Code ({socket.gethostname().split(".")[0]})', 'redirect_uris': [redirect],
+        'token_endpoint_auth_method': 'none', 'grant_types': ['authorization_code', 'refresh_token'],
+        'response_types': ['code'], 'scope': SCOPE})
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
+    state = secrets.token_urlsafe(24)
+    url = md['authorization_endpoint'] + '?' + urllib.parse.urlencode({
+        'response_type': 'code', 'client_id': client['client_id'], 'redirect_uri': redirect, 'scope': SCOPE,
+        'state': state, 'code_challenge': challenge, 'code_challenge_method': 'S256', 'resource': resource})
+    print(f'Opening the browser to approve this computer. If it does not open, open this address:\n{url}', flush=True)
+    _Callback.got, _Callback.state = None, state
+    deadline = time.time() + LOGIN_SECONDS
+
+    def serve():
+        while _Callback.got is None and time.time() < deadline:
+            httpd.timeout = min(1, max(0.1, deadline - time.time()))
+            httpd.handle_request()
+    # Listening before the browser opens, on its own thread: a BROWSER command that blocks until its page loads
+    # (webbrowser waits for one) would otherwise wait on a callback nobody serves.
+    listener = threading.Thread(target=serve, daemon=True)
+    listener.start()
+    with contextlib.suppress(Exception):  # no browser here: the printed address is the way
+        webbrowser.open(url)
+    listener.join(max(0, deadline - time.time()))
+    httpd.server_close()
+    got = _Callback.got
+    if got is None:
+        raise SystemExit('No answer from the browser within 5 minutes. Run the login again.')
+    if got.get('state') != state:
+        raise SystemExit('The answer from the browser did not match this login. Run the login again.')
+    if 'code' not in got:
+        raise SystemExit(f'The server did not approve the login ({got.get("error", "no code")}).')
+    answer = _request(md['token_endpoint'], form={
+        'grant_type': 'authorization_code', 'code': got['code'], 'redirect_uri': redirect,
+        'client_id': client['client_id'], 'code_verifier': verifier, 'resource': resource})
+    cred = _tokens({'client_id': client['client_id'], 'token_endpoint': md['token_endpoint'],
+                    'revocation_endpoint': md.get('revocation_endpoint')}, answer)
+    with locked():
+        save(srv, cred)
+    print('Logged in to context-sync. New Claude Code sessions use it; restart this one for its tools to connect.')
+
+
+def logout():
+    srv = server()
+    with locked():
+        cred = load(srv)
+        if cred and cred.get('revocation_endpoint') and cred.get('refresh_token'):
+            # Best effort: the server's metadata does not list public clients for revocation.
+            with contextlib.suppress(OSError, ValueError):
+                _request(cred['revocation_endpoint'], form={
+                    'token': cred['refresh_token'], 'token_type_hint': 'refresh_token', 'client_id': cred['client_id']})
+        forget(srv)
+    print(f'Logged out of {srv} on this computer.')
+
+
+def status():
+    srv = server()
+    cred = load(srv)
+    if not cred:
+        print(f'Not logged in to {srv}. Run /context-sync:login.')
+    else:
+        print(f'Logged in to {srv}. The access token is refreshed by itself; '
+              f'without use, the login lasts about 30 days.')
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else ''
+    if cmd == 'header':
+        try:
+            tok = access_token()
+        except Exception:  # the helper must always answer: a crash here reads as "no header" to Claude Code
+            tok = None
+        print(json.dumps({'Authorization': f'Bearer {tok or PLACEHOLDER}'}))
+    elif cmd == 'token':
+        # `token --refused`: the token the server just answered 401 to comes on stdin, never in argv.
+        try:
+            tok = access_token(refused=sys.stdin.read().strip() or None if '--refused' in argv else None)
+        except Exception:  # a lock or keychain that fails is not a lost login
+            tok = None
+        if not tok:
+            # 3: logged in, but no token can be had now (offline); 1: not logged in
+            return 3 if load(server()) else 1
+        print(tok)
+    elif cmd == 'login':
+        try:
+            login()
+        except Exception as e:  # network, server answers, keychain: one line for the slash command to relay
+            raise SystemExit(f'The login did not finish ({e}). Run /context-sync:login again.') from None
+    elif cmd == 'logout':
+        logout()
+    elif cmd == 'status':
+        status()
+    else:
+        print(__doc__.split('\n\n')[1], file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

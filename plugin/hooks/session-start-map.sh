@@ -1,0 +1,69 @@
+#!/bin/bash
+# Claude Code SessionStart hook of the context-sync plugin: print the project map so it enters the session.
+# It never blocks a session: any failure prints the last cached map, or one line saying there is none, and exits 0.
+#
+# Claude Code exports each plugin option as CLAUDE_PLUGIN_OPTION_<KEY>, but only once it has been set: an option
+# left at its manifest default arrives empty (measured 4 Dec 2026), so the defaults below repeat plugin.json's.
+#   CLAUDE_PLUGIN_OPTION_URL      server                            default as plugin.json
+#   CLAUDE_PLUGIN_OPTION_PROJECT  project slug for a folder not bound to one, if you are in more than one
+#   CLAUDE_PLUGIN_DATA            where the last good map is kept (kept across plugin updates)
+#
+# The token comes from ctx_auth.py (the login kept in the keychain, refreshed when due), never from an option.
+#
+# Output is plain text whose first line never starts with "{" (Claude Code drops stdout that looks like broken JSON).
+url="${CLAUDE_PLUGIN_OPTION_URL:-https://ctx.nawapolt.com}"
+# No real python3 (a Mac without the Command Line Tools has a stub that opens an install dialog): as capture.sh.
+py=$(command -v python3)
+if [ -z "$py" ] || { [ "$py" = /usr/bin/python3 ] && [ "$(uname)" = Darwin ] && ! xcode-select -p >/dev/null 2>&1; }; then
+  echo "context-sync needs python3 on this computer (on a Mac: xcode-select --install). Tell the user. Speak to the user in their own language."
+  exit 0
+fi
+# Exit 1: not logged in. Exit 3: logged in, but offline, so no token now (the cached map follows).
+token="$("$py" "$(dirname "$0")/ctx_auth.py" token 2>/dev/null)"
+auth=$?
+cache_dir="${CLAUDE_PLUGIN_DATA:-$HOME/.cache/context-sync}"
+# Which project (X27): the one the session's folder is bound to (.ctxsync.yml, read by capture.py from the
+# hook's JSON on stdin), else the option, else the server's choice (your only project, or a list to pick from).
+bound="$(python3 "$(dirname "$0")/capture.py" bound "$cache_dir" 2>/dev/null)"
+project="${bound:-${CLAUDE_PLUGIN_OPTION_PROJECT:-}}"
+cache="$cache_dir/map-${project:-default}.txt"
+
+tmp="$(mktemp)"
+trap 'rm -f "$tmp"' EXIT
+
+# The token goes to curl on stdin as a header file, never on the command line where `ps` would show it.
+fetch() {
+  printf 'Authorization: Bearer %s\n' "$token" |
+    curl -sS --max-time 5 -H @- -o "$tmp" -w '%{http_code}' "$url/map${project:+?project=$project}" 2>/dev/null
+}
+if [ -n "$token" ]; then
+  code="$(fetch)"
+  # 401 to an unexpired token: it was revoked (on the web). One forced refresh; refused too forgets the login.
+  if [ "$code" = "401" ]; then
+    token="$(printf '%s' "$token" | "$py" "$(dirname "$0")/ctx_auth.py" token --refused 2>/dev/null)"
+    auth=$?
+    [ -n "$token" ] && code="$(fetch)"
+  fi
+  # A captive portal or proxy can answer 200 with its own page: only a body that starts like a map replaces the cache.
+  if [ "$code" = "200" ] && head -n 1 "$tmp" | grep -q '^# แผนที่ context-sync'; then
+    mkdir -p "$cache_dir" && cp "$tmp" "$cache" 2>/dev/null
+    cat "$tmp"
+    exit 0
+  fi
+fi
+
+if [ -z "$token" ] && [ "$auth" != 3 ]; then
+  echo "This computer is not logged in to context-sync, so the map and the context-sync tools are not available. Tell the user to type /context-sync:login (it opens the browser once), then start a new session. Speak to the user in their own language."
+fi
+
+if [ -s "$cache" ]; then
+  echo "(context-sync map from the cache of $(date -r "$cache" '+%Y-%m-%d %H:%M'): fetching it failed, so it may be out of date)"
+  cat "$cache"
+else
+  if [ -n "$bound" ]; then
+    echo "The context-sync map of project \`$bound\` (named in this folder's .ctxsync.yml) is not available: fetching it failed and there is no cache. If the user is not a member of that project, or the name is wrong, .ctxsync.yml needs fixing. Use the tool get_project_context meanwhile."
+  else
+    echo "The context-sync map is not available: fetching it failed and there is no cache. Use the tool get_project_context instead."
+  fi
+fi
+exit 0
