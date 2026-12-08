@@ -16,6 +16,7 @@ In Claude Code:
 ```
 /plugin marketplace add Nawapolt/context-sync-plugin
 /plugin install context-sync@context-sync
+/reload-plugins
 /context-sync:login
 ```
 
@@ -54,7 +55,7 @@ To cut access from the web instead, go to **My connections** and disconnect this
 
 ## ภาษาไทย
 
-ปลั๊กอินนี้ทำให้ Claude Code อ่านและเขียนความรู้ของโปรเจคที่ทีมใช้ร่วมกันได้ ติดตั้งด้วย 3 บรรทัดข้างบน แล้วพิมพ์ `/context-sync:login` เบราว์เซอร์จะเปิดขึ้นครั้งเดียว ล็อกอินและกดอนุญาต จากนั้นเปิด session ใหม่ ปลั๊กอินจะไม่ส่งอะไรออกไปจนกว่าคุณจะกดยืนยัน
+ปลั๊กอินนี้ทำให้ Claude Code อ่านและเขียนความรู้ของโปรเจคที่ทีมใช้ร่วมกันได้ ติดตั้งด้วยบรรทัดข้างบน พิมพ์ทีละบรรทัด แล้วพิมพ์ `/context-sync:login` เบราว์เซอร์จะเปิดขึ้นครั้งเดียว ล็อกอินและกดอนุญาต จากนั้นเปิด session ใหม่ ปลั๊กอินจะไม่ส่งอะไรออกไปจนกว่าคุณจะกดยืนยัน
 
 ## License
 

@@ -200,57 +200,10 @@ def _metadata(srv):
     return pr['resource'], md
 
 
-PRODUCT = 'Tablekeep'  # the web's product name (web/app/app.config.ts), a working name for now
-
-# The page the browser lands on after the consent page, in the product's CI (web/app/assets/tokens.css: canvas
-# #F3F2EF, ink #121212, white card, the logo mark). Always light: the web is light unless a person picked dark,
-# a choice kept in that site's browser storage, which this 127.0.0.1 page cannot read. Self-contained: it is served by this script
-# on 127.0.0.1, so no font or file is fetched; Geist and Noto Sans Thai are used when installed.
-PAGE = """<!doctype html><html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{title} · {product}</title><style>
-:root{{--bg:#F3F2EF;--surface:#FFF;--ink:#121212;--ink-2:#4B4843;--ink-3:#6B6761;--line:#E4E1DB;--on-ink:#FFF;--accent:#2E5BFF;
---tone:{tone};--tone-soft:{tone_soft};color-scheme:light}}
-*{{box-sizing:border-box;margin:0}}
-body{{min-height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);
-font-family:"Geist Variable","Geist","Noto Sans Thai Variable","Noto Sans Thai",system-ui,sans-serif;-webkit-font-smoothing:antialiased}}
-header{{padding:22px clamp(20px,4vw,56px)}}
-.logo{{display:inline-flex;align-items:center;gap:10px;font-weight:700;font-size:19px;letter-spacing:-.02em}}
-.mark{{width:30px;height:30px;border-radius:10px;background:var(--ink);position:relative}}
-.mark::before,.mark::after{{content:"";position:absolute;left:7px;right:7px;height:2.5px;border-radius:2px;background:var(--on-ink)}}
-.mark::before{{top:10px}}.mark::after{{top:17px;right:12px}}
-.mark i{{position:absolute;right:-3px;top:-3px;width:11px;height:11px;border-radius:50%;background:var(--accent);border:2px solid var(--bg)}}
-main{{flex:1;display:grid;place-items:center;padding:24px 20px 72px}}
-.card{{width:min(460px,100%);background:var(--surface);border:1px solid var(--line);border-radius:24px;padding:36px 32px;text-align:center}}
-.badge{{width:56px;height:56px;margin:0 auto 20px;border-radius:50%;display:grid;place-items:center;background:var(--tone-soft);color:var(--tone)}}
-h1{{font-size:24px;font-weight:800;letter-spacing:-.01em;line-height:1.3}}
-p{{margin-top:10px;color:var(--ink-2);font-size:15px;line-height:1.6}}
-.en{{margin-top:22px;padding-top:18px;border-top:1px solid var(--line);color:var(--ink-3);font-size:13px}}
-code{{font-family:"Geist Mono Variable","Geist Mono",ui-monospace,monospace;font-size:.92em;overflow-wrap:anywhere}}
-.corner{{position:fixed;right:0;bottom:0;width:min(420px,60vw);height:min(320px,45vh);pointer-events:none;opacity:.075;
--webkit-mask-image:radial-gradient(circle at 100% 100%,#000 30%,transparent 75%);mask-image:radial-gradient(circle at 100% 100%,#000 30%,transparent 75%)}}
-</style>
-<header><span class="logo"><span class="mark"><i></i></span><span>{product}</span></span></header>
-<main><div class="card"><div class="badge">{icon}</div><h1>{title}</h1><p>{body}</p><p class="en">{en}</p></div></main>
-<svg class="corner" aria-hidden="true"><defs><pattern id="iso" width="34.64" height="20" patternUnits="userSpaceOnUse">
-<path d="M0 0L34.64 20M34.64 0L0 20M0 0V20" stroke="currentColor" stroke-width=".75" fill="none"/></pattern></defs>
-<rect width="100%" height="100%" fill="url(#iso)"/></svg></html>"""
-OK_ICON = '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>'
-FAIL_ICON = '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 7v6M12 17h.01"/></svg>'
-
-
-def page(ok):
-    if ok:
-        return PAGE.format(product=PRODUCT, tone='#2F7D4B', tone_soft='#E5F2E8', icon=OK_ICON,
-                           title='อนุมัติแล้ว', body='กลับไปที่ Claude Code ได้เลย ล็อกอินจะเสร็จที่นั่น ปิดแท็บนี้ได้',
-                           en='Approved. Go back to Claude Code, where the login finishes. You can close this tab.')
-    return PAGE.format(product=PRODUCT, tone='#A93B25', tone_soft='#FBE7E2', icon=FAIL_ICON,
-                       title='ล็อกอินไม่สำเร็จ', body='กลับไปที่ Claude Code แล้วพิมพ์ <code>/context-sync:login</code> อีกครั้ง',
-                       en='The login did not go through. Go back to Claude Code and type <code>/context-sync:login</code> again.')
-
-
 class _Callback(http.server.BaseHTTPRequestHandler):
     got = None
-    state = None  # this login's state: the page says logged in only for its own answer with a code
+    state = None  # this login's state: only its own answer with a code is shown as approved
+    done = None  # the web's page for the browser, on the consent page's host (it shares the theme chosen there)
 
     def do_GET(self):
         url = urllib.parse.urlsplit(self.path)
@@ -260,12 +213,11 @@ class _Callback(http.server.BaseHTTPRequestHandler):
             return
         got = dict(urllib.parse.parse_qsl(url.query))
         type(self).got = got
-        body = page('code' in got and got.get('state') == type(self).state).encode()
-        self.send_response(200)
-        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        ok = 'code' in got and got.get('state') == type(self).state
+        self.send_response(302)
+        self.send_header('Location', f'{type(self).done}?ok={1 if ok else 0}')
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
-        self.wfile.write(body)
 
     def log_message(self, *args):
         pass
@@ -287,7 +239,9 @@ def login():
         'response_type': 'code', 'client_id': client['client_id'], 'redirect_uri': redirect, 'scope': SCOPE,
         'state': state, 'code_challenge': challenge, 'code_challenge_method': 'S256', 'resource': resource})
     print(f'Opening the browser to approve this computer. If it does not open, open this address:\n{url}', flush=True)
+    authz = urllib.parse.urlsplit(md['authorization_endpoint'])
     _Callback.got, _Callback.state = None, state
+    _Callback.done = f'{authz.scheme}://{authz.netloc}/app/connect/done'
     deadline = time.time() + LOGIN_SECONDS
 
     def serve():
