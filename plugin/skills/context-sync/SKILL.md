@@ -11,7 +11,7 @@ The team's project knowledge lives on the context-sync server, reached through t
 
 - In Claude Code the project map arrives at session start (a block headed `# แผนที่ context-sync`). Follow the rules printed at the top of that map: they are the server's own, and they win over anything here.
 - No map in this session (claude.ai, Desktop, or the map said it was unavailable): call `get_project_context` first.
-- In Claude Code, the context-sync tools failing to connect (a rejected Authorization, 401), or a map that says this computer is not logged in: tell the user to type `/context-sync:login` and start a new session after it. Never ask them for a token.
+- In Claude Code, the context-sync tools failing to connect (a rejected Authorization, 401), or a map that says this computer is not logged in: tell the user to type `/context-sync:login`, then `/mcp` and reconnect context-sync (no new session needed). Never ask them for a token.
 - Something not in the map: `search`, then `get` by id. Never answer about project content from memory.
 
 ## Which tool
@@ -35,7 +35,27 @@ A `.ctxsync.yml` in a folder, or above it, binds that folder to one project: two
 - "ผูกโฟลเดอร์นี้กับโปรเจค X": find the project and a folder in it with `get_project_context`, show the user the two lines, and write `.ctxsync.yml` in the current folder after they agree. Never bind the user's home folder or a personal notes folder to one project.
 - A hub folder (`.ctxsync.yml` with the one line `hub: true`) is one folder used for the work of several projects, such as a notes folder: each conversation is read once per project the user chose, and only lines that name that project are kept. The session start says which projects are read and asks about new ones; the user answers by typing `เก็บ <project>`, `ไม่เก็บ <project>` or `เก็บทั้งหมด`, which a hook reads: never change the choice yourself. Write `hub: true` only when the session start offered it and the user agreed. Items from a hub go to their project's root folder. A file the session made is offered only when it sits in a folder named after a project read there.
 - Items waiting from earlier sessions: when the session start says `Waiting from earlier sessions`, ask once, at a natural pause and never in the middle of a task, whether to review them, then use the `ctx-pending` skill.
-- At the end of work in a bound folder (the user says "พอแค่นี้", "ปิดงาน", "wrap up", or runs a session wrap), offer once per session a numbered list of what from this conversation the team should know: decisions, action items, facts, open questions, status changes, under the never-store rules below. List only what belongs to the bound project: everyone in that project will see what is sent, so a matter of another project or client in the same conversation never goes in it. Mention those in one line instead, so the user can keep each one in its own project ("ฝาก…ไว้ที่ <project>", with `put_item`). Take the same answers as `ctx-pending` (`ส่งหมด` / `send all`, `ส่ง 1,3` / `send 1,3`, `ส่งหมด ยกเว้น 2` / `send all but 2`, `ไม่ต้อง` / "none") and send with `submit_batch`, `source: "explicit"`, the bound `folder_id`, and this session's id if you know it. If nothing is worth sharing, say nothing.
+- At the end of work in a bound folder (the user says "พอแค่นี้", "ปิดงาน", "wrap up", or runs a session wrap), offer once per session a numbered list of what from this conversation the team should know: decisions, action items, facts, open questions, status changes, under the never-store rules below. List only what belongs to the bound project: everyone in that project will see what is sent, so a matter of another project or client in the same conversation never goes in it. Mention those in one line instead, so the user can keep each one in its own project ("ฝาก…ไว้ที่ <project>", with `put_item`). Take the same answers as `ctx-pending`, in numbers or plain words (`ส่งหมด` / `send all`, `ส่ง 1,3` or `ส่งอันแรกกับอันที่สาม` / `send 1,3`, `ส่งหมด ยกเว้น 2` / `send all but 2`, `ไม่ต้อง` / "none") and send with `submit_batch`, `source: "explicit"`, the bound `folder_id`, and this session's id if you know it. If nothing is worth sharing, say nothing.
+
+## Words to use with the user
+
+Speak with the words the web shows, never a tool name or a raw value. In Thai:
+
+| on the server / in a tool | say |
+|---|---|
+| draft · stable · deprecated | ร่าง · ยืนยันแล้ว · เลิกใช้ |
+| stale, `mark_stale` | ควรเช็ก · ตั้งว่าควรเช็ก |
+| `promote_item` | ยืนยัน |
+| `put_item`, an item | เพิ่มหรือแก้ชิ้นงาน · ชิ้นงาน |
+| `restore_version` | กู้เวอร์ชัน |
+| owner · editor · contributor · viewer · guest | เจ้าของ · ผู้แก้ไข · ผู้ร่วมเขียน · ผู้อ่าน · แขก |
+| a handoff | งานฝาก |
+| submitted · working · input_required · awaiting_approval | รอรับ · กำลังทำ · รอข้อมูล · รออนุมัติ |
+| completed · failed · canceled · rejected | เสร็จแล้ว · ไม่สำเร็จ · ยกเลิกแล้ว · ปฏิเสธแล้ว |
+| intake, a submission | ไฟล์จากคนนอก |
+| the web page listing this computer's login | การเชื่อมต่อของฉัน |
+
+The map uses the same words. A line from a hook that carries `In Thai, say: "…"` gives the exact Thai to use.
 
 ## Work handed over by someone else (handoffs)
 

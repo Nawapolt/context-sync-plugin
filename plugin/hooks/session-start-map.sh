@@ -53,7 +53,7 @@ if [ -n "$token" ]; then
 fi
 
 if [ -z "$token" ] && [ "$auth" != 3 ]; then
-  echo "This computer is not logged in to context-sync, so the map and the context-sync tools are not available. Tell the user to type /context-sync:login (it opens the browser once), then start a new session. Speak to the user in their own language."
+  echo "This computer is not logged in to context-sync, so the map and the context-sync tools are not available. Tell the user to type /context-sync:login (it opens the browser once), then /mcp and reconnect context-sync. In Thai, say: \"เครื่องนี้ยังไม่ได้เข้าสู่ระบบ context-sync พิมพ์ /context-sync:login (เปิดเบราว์เซอร์ครั้งเดียว) แล้วพิมพ์ /mcp เพื่อเชื่อมต่อใหม่\" Speak to the user in their own language; in Thai, use the Thai words given here."
 fi
 
 if [ -s "$cache" ]; then

@@ -22,7 +22,7 @@ In Claude Code:
 
 Installed it before from `Nawapolt/context-sync`? Run `/plugin marketplace remove context-sync` first.
 
-`/context-sync:login` opens your browser once. Sign in, approve, then start a new Claude Code session. You need an account on the server, and a project you belong to, or an invite to one.
+`/context-sync:login` opens your browser once. Sign in, approve, then type `/mcp` and reconnect context-sync. You need an account on the server, and a project you belong to, or an invite to one.
 
 Requirements: Claude Code, and `python3` (on a Mac without it, run `xcode-select --install`).
 
@@ -51,11 +51,11 @@ The web app writes this file for you: **Connect Claude > Bind a work folder**.
 /plugin uninstall context-sync@context-sync
 ```
 
-To cut access from the web instead, go to **My connections** and disconnect this computer.
+To cut access from the web instead, go to **การเชื่อมต่อของฉัน (My connections)** and disconnect this computer.
 
 ## ภาษาไทย
 
-ปลั๊กอินนี้ทำให้ Claude Code อ่านและเขียนความรู้ของโปรเจคที่ทีมใช้ร่วมกันได้ ติดตั้งด้วยบรรทัดข้างบน พิมพ์ทีละบรรทัด แล้วพิมพ์ `/context-sync:login` เบราว์เซอร์จะเปิดขึ้นครั้งเดียว ล็อกอินและกดอนุญาต จากนั้นเปิด session ใหม่ ปลั๊กอินจะไม่ส่งอะไรออกไปจนกว่าคุณจะกดยืนยัน
+ปลั๊กอินนี้ทำให้ Claude Code อ่านและเขียนความรู้ของโปรเจคที่ทีมใช้ร่วมกันได้ ติดตั้งด้วยบรรทัดข้างบน พิมพ์ทีละบรรทัด แล้วพิมพ์ `/context-sync:login` เบราว์เซอร์จะเปิดขึ้นครั้งเดียว ล็อกอินและกดอนุญาต จากนั้นพิมพ์ `/mcp` แล้ว reconnect context-sync ปลั๊กอินจะไม่ส่งอะไรออกไปจนกว่าคุณจะกดยืนยัน
 
 ## License
 

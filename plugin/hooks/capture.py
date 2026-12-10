@@ -73,8 +73,20 @@ POLITE = r'(?:\s|[.!,]|ครับ|ค่ะ|คะ|ค่า|นะ|จ้า|
 ALL = r'(?:ส่งหมด|send all)'
 ALL_BUT = r'(?:ส่งหมด\s*ยกเว้น|send all (?:but|except))\s*([\d,\s]+)'
 # `ส่ง 2 ไป acme` / `send 2 to acme`: those items go to another project of the user's; the rest stay queued.
-SOME = r'(?:ส่ง|send)\s*([\d,\s]+?)(?:\s*(?:ไป(?:ที่)?|to)\s*([a-z][a-z0-9_-]*))?'
+SOME = r'(?:ส่ง|send)\s*([\d,\s]+?)(?:\s*(?:ไป(?:ที่)?\s*|(?<![a-z])to\s+)([a-z][a-z0-9_-]*))?'  # `to` a word: not `tomorrow`
 NONE = r'(?:ไม่ต้อง(?:ส่ง)?|none|nothing|send none|don\'t send)'  # not a bare "no": too often the answer to something else
+# Plain words for the same answers (re-design PR 17, F-26): `ส่งอันแรกกับอันที่สาม`, `ส่งทั้งหมดยกเว้นข้อสอง`,
+# `send the first and last`. They are turned into the forms above, which still must match the whole message.
+# A number word counts only after อัน/ข้อ/ชิ้น/รายการ, so `ส่งสามชิ้นพรุ่งนี้` stays a sentence about something else; an
+# English one only after `the` (`send first` may answer something else); `พอ`/`แค่นั้น` only right after a number
+# (`ไม่ต้องส่งแค่นั้น` is not `ไม่ต้องส่ง`). No `หนึ่ง`: `อันหนึ่ง` is "one of them", not the first.
+PICK = r'(?:อัน|ข้อ|ชิ้น|รายการ)\s*(?:ที่)?\s*'
+NUMBER_WORDS = {'แรก': 1, 'สอง': 2, 'สาม': 3, 'สี่': 4, 'ห้า': 5, 'หก': 6, 'เจ็ด': 7, 'แปด': 8, 'เก้า': 9, 'สิบ': 10,
+                'first': 1, 'second': 2, 'third': 3, 'fourth': 4, 'fifth': 5, 'sixth': 6, 'seventh': 7, 'eighth': 8,
+                'ninth': 9, 'tenth': 10}
+LAST_WORDS = ('สุดท้าย', 'last')
+EVERY = r'(?:ทั้งหมด|ทุก(?:อัน|ข้อ|ชิ้น|รายการ))'  # `ส่งทั้งหมด` is `ส่งหมด`
+AND = r'(?:กับ|และ|แล้วก็|and)'  # read only between two numbers
 # A send result that ends the item's wait: taken, already on the server, or refused for its content.
 DONE_RESULTS = ('exists', 'secret', 'invalid')
 # The extractor (X23). Sessions shorter than MIN_CHARS of conversation text are not sent at all.
@@ -165,8 +177,22 @@ INSTRUCTION = (
     "heading with no lines." + SCOPE
 )
 # What the hooks tell the AI is in English, for whatever language the team speaks; the AI answers the user
-# in theirs (X27).
-REPLY = ' Speak to the user in their own language.'
+# in theirs (X27). What it should say to a Thai speaker comes with it in fixed Thai words, the web's, so it is
+# not translated afresh each time (re-design PR 17, F-25).
+REPLY = ' Speak to the user in their own language; in Thai, use the Thai words given here.'
+SAY = ' In Thai, say: "{}"'
+# What `list` prints (the queue the skill ctx-pending shows) and the upload results, word for word.
+LIST_EMPTY = 'คิวของโปรเจค {project} ว่าง'
+LIST_HEAD = 'คิวของโปรเจค {project}: {n} ชิ้น'
+LIST_UNSURE = ' (อาจไม่ใช่งานของโปรเจค {project})'
+LIST_UNBOUND = 'โฟลเดอร์นี้ยังไม่ผูกกับโปรเจค (ไม่มี {bind} ที่นี่หรือในโฟลเดอร์ที่ครอบอยู่) จึงไม่มีคิว'
+LIST_SKIPPED = ('ใน {days} วันที่ผ่านมา มี {n} บทสนทนาที่ไม่ได้เข้าคิว เพราะดูไม่ใช่งานของโปรเจค {project} '
+                '(ล่าสุด: {reason})')
+LIST_NO_REASON = 'ไม่ได้ระบุเหตุผล'
+LIST_HUB_EMPTY = 'คิวของโฟลเดอร์รวมนี้ว่าง (อ่านให้โปรเจค: {on})'
+LIST_HUB_NONE = 'ยังไม่มี'
+LIST_HUB_HEAD = 'คิวของโฟลเดอร์รวมนี้: {n} ชิ้น แยกตามโปรเจค\n(Show them grouped the same way.)'
+SENT, NOT_SENT = 'ส่งแล้ว', 'ส่งไม่สำเร็จ'
 # Told a bound folder was archived, the AI wrote to the project's root instead, unasked (X26, 5 Dec 2026).
 GONE = (' If a write to a folder_id answers not_found, that folder was archived or removed: stop and tell the user '
         '(for the bound folder, `.ctxsync.yml` needs another folder_id). Never write to another folder instead.')
@@ -178,7 +204,7 @@ BOUND_LINE = (
 )
 PENDING_LINE = (
     'Waiting from earlier sessions: {n} items ({kinds}). Ask the user once, at a natural pause, whether to send '
-    'them, then use /context-sync:ctx-pending.' + REPLY
+    'them, then use /context-sync:ctx-pending.' + SAY.format('มีของค้างจาก session ก่อน {n} ชิ้น จะส่งให้ทีมไหม') + REPLY
 )
 SEND_LINE = (
     'The user answered the context-sync queue: {dropped} items were dropped from it. Send these {n} items with '
@@ -190,12 +216,15 @@ OFF_LINE = ('The user has turned quiet capture off (the plugin\'s capture option
             'session on its own. Keeping things on request, the end-of-work offer and the waiting queue still '
             'work. It is turned back on in /plugin.' + REPLY)
 FILES_LINE = ('The user chose {n} files to send: a hook is converting and uploading them in the background. Call '
-              'no tool. The result comes at the next session start. Tell the user briefly.' + REPLY)
+              'no tool. The result comes at the next session start. Tell the user briefly.'
+              + SAY.format('กำลังส่งไฟล์ {n} ไฟล์อยู่เบื้องหลัง ผลจะแจ้งตอนเปิด session ครั้งถัดไป') + REPLY)
 FILES_ELSEWHERE_LINE = ('{n} of the chosen items are files: a file goes only to the project it was queued for, so '
-                        'they stay in the queue. Tell the user briefly.' + REPLY)
-RESULTS_LINE = 'Results of the last context-sync file uploads: {lines}. Tell the user briefly, once.' + REPLY
+                        'they stay in the queue. Tell the user briefly.'
+                        + SAY.format('{n} ชิ้นเป็นไฟล์ ไฟล์ส่งได้เฉพาะโปรเจคที่เข้าคิวไว้ จึงยังอยู่ในคิว') + REPLY)
+RESULTS_LINE = ('Results of the last context-sync file uploads: {lines}. Tell the user briefly, once.'
+                + SAY.format('ผลส่งไฟล์รอบก่อน: {lines}') + REPLY)
 NONE_LINE = ('The user answered the context-sync queue: send nothing. All {dropped} items were dropped. Tell the '
-             'user briefly; call no tool.' + REPLY)
+             'user briefly; call no tool.' + SAY.format('ไม่ส่งอะไร เอาออกจากคิวแล้ว {dropped} ชิ้น') + REPLY)
 HUB_OFFER_LINE = (
     'The user is in these context-sync projects: {names}, and this folder ({root}) is bound to none of them. Ask '
     'once, briefly, whether they use this folder for the work of several projects. If yes, create the file '
@@ -215,12 +244,13 @@ HUB_ASK_LINE = (
     '`ไม่เก็บ <project>`; a hook reads that. Change nothing yourself.' + REPLY
 )
 HUB_SET_LINE = ('A hook recorded it: conversations in this folder are now {state} for {names}. Tell the user in one '
-                'line; call no tool.' + REPLY)
+                'line; call no tool.' + SAY.format('บันทึกแล้ว: บทสนทนาในโฟลเดอร์นี้{th_state}ให้โปรเจค {names}') + REPLY)
 UNREAD_LINE = (
     'A context-sync queue list was shown in this session, and the hook could not read this message as an answer '
     'to it. If the user meant to answer it, do not send anything yourself: tell them, in their language, the '
-    'exact words to type for what they want: `ส่งหมด` / `send all`, `ส่ง 1,3` / `send 1,3`, `ส่งหมด ยกเว้น 2` / '
-    '`send all but 2`, `ส่ง 2 ไป <project>` / `send 2 to <project>`, `ไม่ต้อง` / `none`. The list stands for their '
+    'words to type for what they want: `ส่งหมด` / `send all`, `ส่ง 1,3` or `ส่งอันแรกกับอันที่สาม` / `send 1,3` or '
+    '`send the first and third`, `ส่งหมด ยกเว้น 2` / `send all but 2`, `ส่ง 2 ไป <project>` / `send 2 to <project>`, '
+    '`ไม่ต้อง` / `none`. The list stands for their '
     'next message only. '
     'If the message is about something else, do not mention the queue.'
 )
@@ -998,7 +1028,7 @@ def print_results(data_dir, projects):
             write(results, ''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rest))
     if mine:
         print(RESULTS_LINE.format(lines=' · '.join(
-            f'{r["title"]} {"sent" if r["ok"] else "failed"}{": " + r["note"] if r["note"] else ""}' for r in mine)))
+            f'{r["title"]} {SENT if r["ok"] else NOT_SENT}{": " + r["note"] if r["note"] else ""}' for r in mine)))
 
 
 def print_pending(waiting):
@@ -1327,9 +1357,9 @@ def main(cmd, data_dir, session, stdin):
             with Queue(data_dir) as q:
                 mine = [i for p in on for i in q.items if i['project'] == p]
             if not mine:
-                print(f'The queue of this hub folder is empty (read for: {", ".join(on) or "no project yet"}).')
+                print(LIST_HUB_EMPTY.format(on=', '.join(on) or LIST_HUB_NONE))
                 return
-            print(f'The queue of this hub folder: {len(mine)} items, by project. Show them grouped the same way.')
+            print(LIST_HUB_HEAD.format(n=len(mine)))
             for n, i in enumerate(mine, 1):
                 if n == 1 or i['project'] != mine[n - 2]['project']:
                     print(f'-> {i["project"]}')
@@ -1340,7 +1370,7 @@ def main(cmd, data_dir, session, stdin):
                 write(path, json.dumps({'at': int(time.time()), 'hub': hub['root'], 'ids': [i['id'] for i in mine]}))
             return
         if not bound:
-            print(f'This folder is not bound to a project (no {BIND_FILE} here or above), so there is no queue.')
+            print(LIST_UNBOUND.format(bind=BIND_FILE))
             return
         with Queue(data_dir) as q:
             mine = [i for i in q.items if i['project'] == bound['project']]
@@ -1348,15 +1378,15 @@ def main(cmd, data_dir, session, stdin):
         recent = [x for x in map(json.loads, skip.read_text(encoding='utf-8').splitlines() if skip.exists() else [])
                   if x.get('project') == bound['project'] and x.get('at', 0) > time.time() - SKIPPED_SHOW_DAYS * 86400]
         if recent:
-            print(f'Left out by the session gate in the last {SKIPPED_SHOW_DAYS} days: {len(recent)} conversations that did not look like '
-                  f'{bound["project"]} work (latest: {recent[-1]["reason"] or "no reason given"}). Nothing from them is queued.')
+            print(LIST_SKIPPED.format(days=SKIPPED_SHOW_DAYS, n=len(recent), project=bound['project'],
+                                      reason=recent[-1]['reason'] or LIST_NO_REASON))
         if not mine:
-            print(f'The queue of project {bound["project"]} is empty.')
+            print(LIST_EMPTY.format(project=bound['project']))
             return
-        print(f'The queue of project {bound["project"]}: {len(mine)} items')
+        print(LIST_HEAD.format(project=bound['project'], n=len(mine)))
         for n, i in enumerate(mine, 1):
             print(f'{n}. [file] {i["title"]} ({i["body"]})' if i['type'] == 'file' else f'{n}. [{i["type"]}] {i["title"]}: {i["body"]}'
-                  + (f' (may not belong to project {bound["project"]})' if i.get('unsure') else ''))
+                  + (LIST_UNSURE.format(project=bound['project']) if i.get('unsure') else ''))
         path = shown_path(data_dir, session)
         if path:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1461,14 +1491,34 @@ def keep_answer(data_dir, hub, text):
             return False  # not a project of theirs: some other sentence
         for n in names:
             h.projects[n] = 'off' if m.group(1) else 'on'
-    print(HUB_SET_LINE.format(state='not read' if m.group(1) else 'read', names=', '.join(sorted(names))))
+    print(HUB_SET_LINE.format(state='not read' if m.group(1) else 'read', th_state='ไม่ถูกอ่าน' if m.group(1) else 'ถูกอ่าน',
+                              names=', '.join(sorted(names))))
     return True
+
+
+def plain_answer(text, count):
+    """The plain words of an answer (PICK, NUMBER_WORDS, EVERY, AND) as the numbered form. The `ไป <project>` /
+    `to <project>` at the end is left as typed, so a slug holding "and" or "first" is not read as a number."""
+    to = re.search(r'\s*(?:ไป(?:ที่)?\s*|(?<![a-z])to\s+)[a-z][a-z0-9_-]*$', text)
+    head, tail = (text[:to.start()], to.group()) if to else (text, '')
+    head = head.translate(str.maketrans('๐๑๒๓๔๕๖๗๘๙', '0123456789'))
+    head = re.sub(EVERY, 'หมด', head)
+    word = lambda w: count if w in LAST_WORDS else NUMBER_WORDS.get(w) or int(w)
+    words = '|'.join((*LAST_WORDS, *NUMBER_WORDS))
+    head = re.sub(PICK + f'({words}|\\d+)', lambda m: f' {word(m.group(1))} ', head)
+    english = '|'.join(w for w in (*LAST_WORDS, *NUMBER_WORDS) if w.isascii())
+    head = re.sub(rf'(?<![a-z])the\s+({english})(?:\s+one)?(?![a-z])', lambda m: f' {word(m.group(1))} ', head)
+    while (m := re.search(rf'(?<=\d)\s+and\s+(?:the\s+)?({english})(?:\s+one)?(?![a-z])', head)):  # `the first and third`
+        head = head[:m.start()] + f', {word(m.group(1))} ' + head[m.end():]
+    head = re.sub(rf'(?<=\d)\s*{AND}\s*(?=\d)', ',', head)
+    head = re.sub(r'(?<=\d)\s*(?:พอ|แค่นั้น|แค่นี้)\s*$', '', head.strip())
+    return ' '.join(head.split()) + tail
 
 
 def answer(text, count):
     """(numbers chosen, 1-based; another project's slug or None) for an answer to the list; ([], None) for
     none; None when it is not such an answer."""
-    text = re.sub(POLITE + '$', '', text.lower())
+    text = re.sub(POLITE + '$', '', plain_answer(re.sub(POLITE + '$', '', text.lower()), count))
     if re.fullmatch(NONE, text):
         return [], None
     if re.fullmatch(ALL, text):

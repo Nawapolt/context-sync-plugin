@@ -238,7 +238,7 @@ def login():
     url = md['authorization_endpoint'] + '?' + urllib.parse.urlencode({
         'response_type': 'code', 'client_id': client['client_id'], 'redirect_uri': redirect, 'scope': SCOPE,
         'state': state, 'code_challenge': challenge, 'code_challenge_method': 'S256', 'resource': resource})
-    print(f'Opening the browser to approve this computer. If it does not open, open this address:\n{url}', flush=True)
+    print(f'กำลังเปิดเบราว์เซอร์ให้อนุมัติเครื่องนี้ ถ้าไม่เปิดเอง ให้เปิดที่อยู่นี้:\n{url}', flush=True)
     authz = urllib.parse.urlsplit(md['authorization_endpoint'])
     _Callback.got, _Callback.state = None, state
     _Callback.done = f'{authz.scheme}://{authz.netloc}/app/connect/done'
@@ -274,7 +274,7 @@ def login():
                     'revocation_endpoint': md.get('revocation_endpoint')}, answer)
     with locked():
         save(srv, cred)
-    print('Logged in to context-sync. New Claude Code sessions use it; restart this one for its tools to connect.')
+    print('เข้าสู่ระบบ context-sync แล้ว session ใหม่ใช้ได้เลย ใน session นี้ให้พิมพ์ /mcp แล้วเชื่อมต่อ context-sync ใหม่')
 
 
 def logout():
@@ -287,17 +287,16 @@ def logout():
                 _request(cred['revocation_endpoint'], form={
                     'token': cred['refresh_token'], 'token_type_hint': 'refresh_token', 'client_id': cred['client_id']})
         forget(srv)
-    print(f'Logged out of {srv} on this computer.')
+    print(f'ออกจากระบบ {srv} บนเครื่องนี้แล้ว')
 
 
 def status():
     srv = server()
     cred = load(srv)
     if not cred:
-        print(f'Not logged in to {srv}. Run /context-sync:login.')
+        print(f'ยังไม่ได้เข้าสู่ระบบ {srv} พิมพ์ /context-sync:login')
     else:
-        print(f'Logged in to {srv}. The access token is refreshed by itself; '
-              f'without use, the login lasts about 30 days.')
+        print(f'เข้าสู่ระบบ {srv} อยู่ รหัสเข้าใช้ต่ออายุเอง ถ้าไม่ได้ใช้เลย จะอยู่ได้ราว 30 วัน')
 
 
 def main(argv):
