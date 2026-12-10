@@ -48,8 +48,9 @@ if [ -n "$token" ]; then
   fi
   # A captive portal or proxy can answer 200 with its own page: only a body that starts like a map replaces the cache.
   if [ "$code" = "200" ] && head -n 1 "$tmp" | grep -q '^# แผนที่ context-sync'; then
-    # The news line is told once (spec X38 B): the cache, shown again when a fetch fails, keeps the map without it.
-    mkdir -p "$cache_dir" && grep -v '^มีอะไรใหม่ (' "$tmp" > "$cache" 2>/dev/null
+    # The news line and the catch-up line are told once (spec X38 B, A): the cache, shown again when a fetch fails,
+    # keeps the map without them.
+    mkdir -p "$cache_dir" && grep -v -e '^มีอะไรใหม่ (' -e '^ตั้งแต่ครั้งก่อน:' "$tmp" > "$cache" 2>/dev/null
     cat "$tmp"
     exit 0
   fi

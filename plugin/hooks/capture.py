@@ -794,6 +794,25 @@ def about(data_dir, project):
     return m.group(1).strip() if m and m.group(2) == project else project
 
 
+# Spec X38 A: the person's never-note rules, as the server puts them in the head of their map. The extractor obeys
+# them in every project. Their style line is how their AI talks to them; what is noted is for the team, so it stays
+# in the conversation's language.
+CARD_PREFIX = 'ห้ามเก็บ ('
+CARD_PROMPT = " The user set these never-note rules for their own AI: list nothing they cover. {lines}."
+
+
+def card(data_dir, project):
+    """The never-note line of the project's cached map (in its head, before the rules), as a sentence for the
+    extractor's prompt, or ''."""
+    try:
+        lines = (Path(data_dir) / f'map-{project}.txt').read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return ''
+    head = lines[:lines.index('กฎ:')] if 'กฎ:' in lines else lines
+    mine = [l.strip() for l in head if l.startswith(CARD_PREFIX)]
+    return CARD_PROMPT.format(lines=' / '.join(mine)) if mine else ''
+
+
 def members(data_dir):
     """The user's projects as [(slug, name)], from the map the SessionStart hook cached for a folder bound to
     none: the server's pick list when they are in several, that one project's map when in one. A project joined
@@ -956,7 +975,7 @@ def run_job(data_dir, path):
             q.read_to(sid, end)
         path.unlink()
         return
-    prompt = EXTRACT_PROMPT.format(project=job['project']) + (ALREADY_NOTED.format(titles='; '.join(noted)) if noted else '')
+    prompt = EXTRACT_PROMPT.format(project=job['project']) + card(data_dir, job['project']) + (ALREADY_NOTED.format(titles='; '.join(noted)) if noted else '')
     out, reason = ask(prompt, text[-MAX_CHARS:])
     if out is None:
         failed(data_dir, path, reason)
@@ -989,7 +1008,7 @@ def run_hub(data_dir, path, job, transcript, text, start, end):
             counts.append(f'{p} OFF')
             continue
         mine = [t for q_, t in noted if q_ == p]
-        out, reason = ask(EXTRACT_PROMPT.format(project=p) + (ALREADY_NOTED.format(titles='; '.join(mine)) if mine else ''),
+        out, reason = ask(EXTRACT_PROMPT.format(project=p) + card(data_dir, p) + (ALREADY_NOTED.format(titles='; '.join(mine)) if mine else ''),
                           text[-MAX_CHARS:])
         if out is None:
             failed(data_dir, path, f'{p}: {reason}')

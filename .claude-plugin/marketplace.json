@@ -2,5 +2,5 @@
   "name": "context-sync",
   "owner": { "name": "Nawapol Tanwiboon" },
   "description": "Shared project context for a team's AI sessions in Claude Code",
-  "plugins": [{ "name": "context-sync", "source": "./plugin", "version": "0.16.0", "description": "Shared project context for a team's AI sessions" }]
+  "plugins": [{ "name": "context-sync", "source": "./plugin", "version": "0.17.0", "description": "Shared project context for a team's AI sessions" }]
 }
