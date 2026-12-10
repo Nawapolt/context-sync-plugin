@@ -1,11 +1,15 @@
 ---
 name: context-sync
-description: Shared project context for the team (context-sync). Use when the user names a project that lives in context-sync, gives a handoff code like H-1234, or asks to keep, share, sync or hand something to a teammate ("ฝาก…", "ฝากให้…ทำ", "แชร์ให้ทีม", "sync", "บอกทีม", "บันทึกไว้ให้ทีม"). Covers which tool to call, the safety rules for work handed over by someone else, and what must never be stored.
+description: Shared project context for the team (context-sync). Use when the user names a project that lives in context-sync, gives a handoff code like H-1234, or asks to keep, share, sync or hand something to a teammate ("ฝาก…", "ฝากให้…ทำ", "แชร์ให้ทีม", "sync", "บอกทีม", "บันทึกไว้ให้ทีม"), or asks how context-sync works ("ช่วยด้วย", "ใช้ยังไง", "help"). Covers which tool to call, the safety rules for work handed over by someone else, and what must never be stored.
 ---
 
 # context-sync
 
 The team's project knowledge lives on the context-sync server, reached through the `context-sync` MCP tools.
+
+## When the user asks how it works
+
+- "ช่วยด้วย", "context-sync ใช้ยังไง", "help" about context-sync: run the `/context-sync:help` command (the Skill tool, `context-sync:help`). It prints the website's own guide; say it word for word rather than explaining from this file.
 
 ## Before answering about a project
 

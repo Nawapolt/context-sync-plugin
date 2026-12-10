@@ -9,6 +9,8 @@ both MCP (`.mcp.json` headersHelper runs `header`) and the hooks (`token`, or ac
           --refused: the token on stdin got a 401, refresh now (forgets the login if that is refused too)
   logout  revoke (best effort) and forget the tokens
   status  logged in or not, and until when; never the token
+  guide   print the server's first-run guide (GET /guide, the web's own words): the plugin's help command
+          (re-design PR 18). A login that works prints the guide's intro once, until the server's guide version rises.
 
 Measured 8 Dec 2026 (CLI 2.1.339, prod), and what each fact decided here:
 - A helper that prints no Authorization makes Claude Code offer its OWN OAuth, whose token the hooks never see.
@@ -277,6 +279,60 @@ def login():
     print('เข้าสู่ระบบ context-sync แล้ว session ใหม่ใช้ได้เลย ใน session นี้ให้พิมพ์ /mcp แล้วเชื่อมต่อ context-sync ใหม่')
 
 
+def _guide(part=None):
+    """(text, version) of the server's guide; None when not logged in or no token can be had now.
+    A 401 (the login revoked on the web while the token is unexpired) refreshes once, as `token --refused` does."""
+    url = server() + '/guide' + (f'?part={part}' if part else '')
+    tok = access_token()
+    for retry in (True, False):
+        if not tok:
+            return None
+        req = urllib.request.Request(url, headers={'User-Agent': USER_AGENT, 'Authorization': f'Bearer {tok}'})
+        try:
+            with urllib.request.urlopen(req, timeout=HTTP_SECONDS) as r:
+                return r.read().decode(), r.headers.get('X-Guide-Version') or '1'
+        except urllib.error.HTTPError as e:
+            if e.code != 401 or not retry:
+                raise
+            tok = access_token(refused=tok)
+
+
+def _seen():
+    return _file().parent / 'intro-seen'
+
+
+def intro():
+    """After a login: the intro, unless this computer has seen this version of it. Never fails the login."""
+    try:
+        got = _guide('intro')
+    except Exception:  # offline right after logging in: the help command still has it
+        return
+    if not got:
+        return
+    text, version = got
+    with contextlib.suppress(OSError, ValueError):
+        if int(_seen().read_text().strip()) >= int(version):
+            return
+    print('\n' + text)
+    with contextlib.suppress(OSError):
+        _seen().write_text(version)
+
+
+def guide():
+    try:
+        got = _guide()
+    except Exception:
+        got = False
+    if got:
+        print(got[0])
+    elif got is None and not load(server()):
+        print('Tell the user they are not logged in to context-sync. In Thai, say: '
+              '"ยังไม่ได้เข้าสู่ระบบ context-sync พิมพ์ /context-sync:login ก่อน แล้วขอความช่วยเหลืออีกครั้ง"')
+    else:
+        print('Tell the user the context-sync server cannot be reached now. In Thai, say: '
+              '"ตอนนี้ต่อ server ของ context-sync ไม่ได้ ลองใหม่อีกครั้งภายหลัง"')
+
+
 def logout():
     srv = server()
     with locked():
@@ -322,6 +378,9 @@ def main(argv):
             login()
         except Exception as e:  # network, server answers, keychain: one line for the slash command to relay
             raise SystemExit(f'The login did not finish ({e}). Run /context-sync:login again.') from None
+        intro()
+    elif cmd == 'guide':
+        guide()
     elif cmd == 'logout':
         logout()
     elif cmd == 'status':
