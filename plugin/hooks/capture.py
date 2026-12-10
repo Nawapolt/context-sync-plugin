@@ -186,9 +186,9 @@ LIST_EMPTY = 'คิวของโปรเจค {project} ว่าง'
 LIST_HEAD = 'คิวของโปรเจค {project}: {n} ชิ้น'
 LIST_UNSURE = ' (อาจไม่ใช่งานของโปรเจค {project})'
 LIST_UNBOUND = 'โฟลเดอร์นี้ยังไม่ผูกกับโปรเจค (ไม่มี {bind} ที่นี่หรือในโฟลเดอร์ที่ครอบอยู่) จึงไม่มีคิว'
-LIST_SKIPPED = ('ใน {days} วันที่ผ่านมา มี {n} บทสนทนาที่ไม่ได้เข้าคิว เพราะดูไม่ใช่งานของโปรเจค {project} '
-                '(ล่าสุด: {reason})')
-LIST_NO_REASON = 'ไม่ได้ระบุเหตุผล'
+LIST_SKIPPED = 'ใน {days} วันที่ผ่านมา มี {n} บทสนทนาที่ไม่ได้เข้าคิว เพราะดูไม่ใช่งานของโปรเจค {project}'
+# The gate's reason, in whatever language it wrote it: a line of its own, for the AI to say in the user's language.
+LIST_SKIPPED_REASON = "(The gate's latest reason; say it in the user's language: {reason})"
 LIST_HUB_EMPTY = 'คิวของโฟลเดอร์รวมนี้ว่าง (อ่านให้โปรเจค: {on})'
 LIST_HUB_NONE = 'ยังไม่มี'
 LIST_HUB_HEAD = 'คิวของโฟลเดอร์รวมนี้: {n} ชิ้น แยกตามโปรเจค\n(Show them grouped the same way.)'
@@ -209,7 +209,8 @@ PENDING_LINE = (
 SEND_LINE = (
     'The user answered the context-sync queue: {dropped} items were dropped from it. Send these {n} items with '
     'submit_batch (each item\'s own source; one call per session_id and source). An item with a `project` goes '
-    'to that project instead: get its root folder with get_project_context(project) and use that folder_id. Do '
+    'to that project instead: get its root folder with get_project_context(project) and use that folder_id; if that project cannot be '
+    'found, send those items nowhere else: tell the user the name was not found and they stay queued. Do '
     'not remove anything yourself: a hook removes what was sent.' + GONE + REPLY + '\nSEND_JSON {json}'
 )
 OFF_LINE = ('The user has turned quiet capture off (the plugin\'s capture option), so nothing is noted from this '
@@ -1378,8 +1379,9 @@ def main(cmd, data_dir, session, stdin):
         recent = [x for x in map(json.loads, skip.read_text(encoding='utf-8').splitlines() if skip.exists() else [])
                   if x.get('project') == bound['project'] and x.get('at', 0) > time.time() - SKIPPED_SHOW_DAYS * 86400]
         if recent:
-            print(LIST_SKIPPED.format(days=SKIPPED_SHOW_DAYS, n=len(recent), project=bound['project'],
-                                      reason=recent[-1]['reason'] or LIST_NO_REASON))
+            print(LIST_SKIPPED.format(days=SKIPPED_SHOW_DAYS, n=len(recent), project=bound['project']))
+            if recent[-1]['reason']:
+                print(LIST_SKIPPED_REASON.format(reason=recent[-1]['reason']))
         if not mine:
             print(LIST_EMPTY.format(project=bound['project']))
             return
@@ -1505,13 +1507,14 @@ def plain_answer(text, count):
     head = re.sub(EVERY, 'หมด', head)
     word = lambda w: count if w in LAST_WORDS else NUMBER_WORDS.get(w) or int(w)
     words = '|'.join((*LAST_WORDS, *NUMBER_WORDS))
+    head = re.sub(r'ข้อ\s*(?:ที่)?\s*หนึ่ง', ' 1 ', head)  # ข้อหนึ่ง is the first; อันหนึ่ง is "one of them"
     head = re.sub(PICK + f'({words}|\\d+)', lambda m: f' {word(m.group(1))} ', head)
     english = '|'.join(w for w in (*LAST_WORDS, *NUMBER_WORDS) if w.isascii())
     head = re.sub(rf'(?<![a-z])the\s+({english})(?:\s+one)?(?![a-z])', lambda m: f' {word(m.group(1))} ', head)
     while (m := re.search(rf'(?<=\d)\s+and\s+(?:the\s+)?({english})(?:\s+one)?(?![a-z])', head)):  # `the first and third`
         head = head[:m.start()] + f', {word(m.group(1))} ' + head[m.end():]
     head = re.sub(rf'(?<=\d)\s*{AND}\s*(?=\d)', ',', head)
-    head = re.sub(r'(?<=\d)\s*(?:พอ|แค่นั้น|แค่นี้)\s*$', '', head.strip())
+    head = re.sub(r'(?:(?<=\d)|(?<=หมด))\s*(?:พอ|แค่นั้น|แค่นี้)\s*$', '', head.strip())  # ส่งทุกอันพอ is ส่งหมด
     return ' '.join(head.split()) + tail
 
 

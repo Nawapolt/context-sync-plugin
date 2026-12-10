@@ -279,12 +279,13 @@ def login():
     print('เข้าสู่ระบบ context-sync แล้ว session ใหม่ใช้ได้เลย ใน session นี้ให้พิมพ์ /mcp แล้วเชื่อมต่อ context-sync ใหม่')
 
 
-def _guide(part=None):
+def _guide(part=None, refresh=True):
     """(text, version) of the server's guide; None when not logged in or no token can be had now.
-    A 401 (the login revoked on the web while the token is unexpired) refreshes once, as `token --refused` does."""
+    A 401 (the login revoked on the web while the token is unexpired) refreshes once, as `token --refused` does;
+    not with refresh=False (right after a login, where a refused refresh would forget the login just made)."""
     url = server() + '/guide' + (f'?part={part}' if part else '')
     tok = access_token()
-    for retry in (True, False):
+    for retry in (refresh, False):
         if not tok:
             return None
         req = urllib.request.Request(url, headers={'User-Agent': USER_AGENT, 'Authorization': f'Bearer {tok}'})
@@ -298,29 +299,56 @@ def _guide(part=None):
 
 
 def _seen():
-    return _file().parent / 'intro-seen'
+    """{server URL: guide version seen}. A bare number (0.15.0 kept one for all servers) counts for the server in use."""
+    try:
+        raw = (_file().parent / 'intro-seen').read_text().strip()
+    except (OSError, ValueError):  # missing, or not text: not seen
+        return {}
+    if raw.isdigit():
+        return {server(): int(raw)}
+    try:
+        got = json.loads(raw)
+    except ValueError:
+        return {}
+    return {k: v for k, v in got.items() if isinstance(v, int)} if isinstance(got, dict) else {}
 
 
 def intro():
-    """After a login: the intro, unless this computer has seen this version of it. Never fails the login."""
-    try:
-        got = _guide('intro')
-    except Exception:  # offline right after logging in: the help command still has it
-        return
+    """After a login: the intro, unless this computer has seen this version of it from this server. Never fails
+    the login: anything that goes wrong here (offline, a damaged intro-seen) only means no welcome."""
+    with contextlib.suppress(Exception):
+        _intro()
+
+
+def _intro():
+    got = _guide('intro', refresh=False)
     if not got:
         return
     text, version = got
-    with contextlib.suppress(OSError, ValueError):
-        if int(_seen().read_text().strip()) >= int(version):
-            return
+    srv, seen = server(), _seen()
+    if seen.get(srv, 0) >= int(version):
+        return
     print('\n' + text)
     with contextlib.suppress(OSError):
-        _seen().write_text(version)
+        (_file().parent / 'intro-seen').write_text(json.dumps({**seen, srv: int(version)}))
 
 
 def guide():
     try:
         got = _guide()
+    except urllib.error.HTTPError as e:
+        # Retrying will not help either: this login may not read it (403), or the server has no guide (404: older
+        # than /guide, or the plugin's server address points somewhere else).
+        if e.code == 403:
+            print('Tell the user the context-sync server does not give this guide to this login (HTTP 403); trying '
+                  'again will not help. In Thai, say: "server ของ context-sync ไม่ให้คำแนะนำนี้กับบัญชีนี้ ลองใหม่ก็ไม่ช่วย"')
+            return
+        if e.code == 404:
+            print('Tell the user this context-sync server has no guide (HTTP 404): it is older than the guide, or the '
+                  'plugin points at another address; trying again will not help. In Thai, say: '
+                  '"server ของ context-sync ที่ต่ออยู่ยังไม่มีคำแนะนำนี้ หรือที่อยู่ server ในปลั๊กอินไม่ถูก ลองใหม่ก็ไม่ช่วย"')
+            return
+        got = False
     except Exception:
         got = False
     if got:
