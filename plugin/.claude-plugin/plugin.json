@@ -1,6 +1,6 @@
 {
   "name": "context-sync",
-  "version": "0.15.2",
+  "version": "0.16.0",
   "description": "Shared project context for a team's AI sessions: the MCP connection, the project map at session start, and the rules for what to keep and hand off.",
   "author": { "name": "Nawapol Tanwiboon" },
   "homepage": "https://ctx.nawapolt.com",

@@ -31,9 +31,11 @@ cache="$cache_dir/map-${project:-default}.txt"
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
 
+# Spec X38 B: this plugin's version, so the map can say when a newer one is out. Empty when unreadable: no header.
+ver="$(sed -n 's/^ *"version": *"\([0-9.]*\)".*/\1/p' "$(dirname "$0")/../.claude-plugin/plugin.json" 2>/dev/null | head -n 1)"
 # The token goes to curl on stdin as a header file, never on the command line where `ps` would show it.
 fetch() {
-  printf 'Authorization: Bearer %s\n' "$token" |
+  { printf 'Authorization: Bearer %s\n' "$token"; [ -n "$ver" ] && printf 'X-Ctxsync-Plugin: %s\n' "$ver"; } |
     curl -sS --max-time 5 -H @- -o "$tmp" -w '%{http_code}' "$url/map${project:+?project=$project}" 2>/dev/null
 }
 if [ -n "$token" ]; then
@@ -46,7 +48,8 @@ if [ -n "$token" ]; then
   fi
   # A captive portal or proxy can answer 200 with its own page: only a body that starts like a map replaces the cache.
   if [ "$code" = "200" ] && head -n 1 "$tmp" | grep -q '^# แผนที่ context-sync'; then
-    mkdir -p "$cache_dir" && cp "$tmp" "$cache" 2>/dev/null
+    # The news line is told once (spec X38 B): the cache, shown again when a fetch fails, keeps the map without it.
+    mkdir -p "$cache_dir" && grep -v '^มีอะไรใหม่ (' "$tmp" > "$cache" 2>/dev/null
     cat "$tmp"
     exit 0
   fi

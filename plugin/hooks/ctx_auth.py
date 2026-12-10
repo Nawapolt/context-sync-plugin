@@ -55,6 +55,15 @@ LOGIN_SECONDS = int(os.environ.get('CTXSYNC_LOGIN_SECONDS') or 300)  # how long 
 SERVICE = 'context-sync'  # keychain service name; the account is the server URL
 
 
+def version():
+    """This plugin's version, from its own manifest (spec X38 B: the server says when a newer one is out); '' if unreadable."""
+    try:
+        got = json.loads((Path(__file__).resolve().parent.parent / '.claude-plugin' / 'plugin.json').read_text()).get('version')
+    except (OSError, ValueError, AttributeError):
+        return ''
+    return got if isinstance(got, str) else ''
+
+
 class Dead(Exception):
     """The server refused the refresh token: it is used up or revoked, so logging in again is the only way."""
 
@@ -398,7 +407,8 @@ def main(argv):
             tok = access_token()
         except Exception:  # the helper must always answer: a crash here reads as "no header" to Claude Code
             tok = None
-        print(json.dumps({'Authorization': f'Bearer {tok or PLACEHOLDER}'}))
+        ver = version()
+        print(json.dumps({'Authorization': f'Bearer {tok or PLACEHOLDER}', **({'X-Ctxsync-Plugin': ver} if ver else {})}))
     elif cmd == 'token':
         # `token --refused`: the token the server just answered 401 to comes on stdin, never in argv.
         try:

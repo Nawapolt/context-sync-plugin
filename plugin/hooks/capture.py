@@ -846,7 +846,8 @@ def fetch_map(data_dir, project):
         return
     if not token:
         return
-    req = urllib.request.Request(f'{server()}/map?project={urllib.parse.quote(project)}',
+    # quiet=1: kept for the gate, never shown, so it must not use up the map's once-only release notices (spec X38 B).
+    req = urllib.request.Request(f'{server()}/map?project={urllib.parse.quote(project)}&quiet=1',
                                  headers={'Authorization': f'Bearer {token}', 'User-Agent': USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=CALL_SECONDS) as r:
