@@ -52,6 +52,12 @@ if [ -n "$token" ]; then
   fi
 fi
 
+# Still 401 after a refresh that worked: the login itself is refused, which no retry or network fixes.
+refused=
+if [ -n "$token" ] && [ "$code" = "401" ]; then
+  refused=1
+  echo "The context-sync server still refuses this computer's login after renewing it (HTTP 401): the account may no longer be a member of this project or organization. Tell the user to type /context-sync:login once; if the map is still refused after that, to ask the project's owner. In Thai, say: \"server ของ context-sync ยังไม่รับการเข้าสู่ระบบของเครื่องนี้แม้ต่ออายุแล้ว บัญชีนี้อาจไม่ได้เป็นสมาชิกของโปรเจคหรือองค์กรนี้แล้ว ลองพิมพ์ /context-sync:login หนึ่งครั้ง ถ้ายังไม่ได้ ให้ถามเจ้าของโปรเจค\" Speak to the user in their own language; in Thai, use the Thai words given here."
+fi
 if [ -z "$token" ] && [ "$auth" != 3 ]; then
   echo "This computer is not logged in to context-sync, so the map and the context-sync tools are not available. Tell the user to type /context-sync:login (it opens the browser once), then /mcp and reconnect context-sync. In Thai, say: \"เครื่องนี้ยังไม่ได้เข้าสู่ระบบ context-sync พิมพ์ /context-sync:login (เปิดเบราว์เซอร์ครั้งเดียว) แล้วพิมพ์ /mcp เพื่อเชื่อมต่อใหม่\" Speak to the user in their own language; in Thai, use the Thai words given here."
 fi
@@ -60,7 +66,9 @@ if [ -s "$cache" ]; then
   echo "(context-sync map from the cache of $(date -r "$cache" '+%Y-%m-%d %H:%M'): fetching it failed, so it may be out of date)"
   cat "$cache"
 else
-  if [ -n "$bound" ]; then
+  if [ -n "$refused" ]; then  # get_project_context uses the same refused login: do not send the AI to it
+    echo "The context-sync map is not available, and there is no cache."
+  elif [ -n "$bound" ]; then
     echo "The context-sync map of project \`$bound\` (named in this folder's .ctxsync.yml) is not available: fetching it failed and there is no cache. If the user is not a member of that project, or the name is wrong, .ctxsync.yml needs fixing. Use the tool get_project_context meanwhile."
   else
     echo "The context-sync map is not available: fetching it failed and there is no cache. Use the tool get_project_context instead."

@@ -299,13 +299,11 @@ def _guide(part=None, refresh=True):
 
 
 def _seen():
-    """{server URL: guide version seen}. A bare number (0.15.0 kept one for all servers) counts for the server in use."""
+    """{server URL: guide version seen}. Anything else, 0.15.0's bare number among it (it named no server), is not seen."""
     try:
         raw = (_file().parent / 'intro-seen').read_text().strip()
     except (OSError, ValueError):  # missing, or not text: not seen
         return {}
-    if raw.isdigit():
-        return {server(): int(raw)}
     try:
         got = json.loads(raw)
     except ValueError:
@@ -326,11 +324,14 @@ def _intro():
         return
     text, version = got
     srv, seen = server(), _seen()
-    if seen.get(srv, 0) >= int(version):
+    # A version that is not a whole number cannot be compared or kept: show the welcome rather than none at all.
+    version = int(version) if version.isdecimal() else None
+    if version is not None and seen.get(srv, 0) >= version:
         return
     print('\n' + text)
-    with contextlib.suppress(OSError):
-        (_file().parent / 'intro-seen').write_text(json.dumps({**seen, srv: int(version)}))
+    if version is not None:
+        with contextlib.suppress(OSError):
+            (_file().parent / 'intro-seen').write_text(json.dumps({**seen, srv: version}))
 
 
 def guide():
@@ -342,6 +343,13 @@ def guide():
         if e.code == 403:
             print('Tell the user the context-sync server does not give this guide to this login (HTTP 403); trying '
                   'again will not help. In Thai, say: "server ของ context-sync ไม่ให้คำแนะนำนี้กับบัญชีนี้ ลองใหม่ก็ไม่ช่วย"')
+            return
+        if e.code == 401:  # still refused after a refresh that worked: the login itself is no good, not the network
+            print('Tell the user the context-sync server still refuses this computer\'s login after renewing it '
+                  '(HTTP 401): the account may no longer be a member of this organization. Tell them to type '
+                  '/context-sync:login once; if it is still refused, to ask the project\'s owner. In Thai, say: '
+                  '"server ของ context-sync ยังไม่รับการเข้าสู่ระบบของเครื่องนี้แม้ต่ออายุแล้ว บัญชีนี้อาจไม่ได้เป็นสมาชิกขององค์กรนี้แล้ว '
+                  'ลองพิมพ์ /context-sync:login หนึ่งครั้ง ถ้ายังไม่ได้ ให้ถามเจ้าของโปรเจค"')
             return
         if e.code == 404:
             print('Tell the user this context-sync server has no guide (HTTP 404): it is older than the guide, or the '
