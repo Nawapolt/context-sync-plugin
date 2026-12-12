@@ -28,11 +28,11 @@ Python standard library only: the plugin has no install step.
 """
 import base64
 import contextlib
-import fcntl
 import hashlib
 import http.server
 import json
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -44,6 +44,46 @@ import urllib.parse
 import urllib.request
 import webbrowser
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # Windows (spec X40 E4)
+    fcntl = None
+    import msvcrt
+
+
+def lock_file(f, wait=True):
+    """An exclusive lock on an open file, held until it is closed. Spec X40 E4: flock on POSIX, msvcrt on Windows.
+    With wait=False, False when someone else holds it."""
+    if fcntl:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            return True
+        except OSError:
+            if wait:
+                raise
+            return False
+    f.seek(0)
+    while True:
+        try:
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            if not wait:
+                return False
+            time.sleep(0.05)
+
+
+def replace(src, dst):
+    """os.replace, tried again for a second: on Windows it fails while another program has dst open (spec X40
+    E5b), and a credentials save that fails after a refresh would lose the new refresh token."""
+    for i in range(20):
+        try:
+            return os.replace(src, dst)
+        except PermissionError:
+            if i == 19:
+                raise
+            time.sleep(0.05)
 
 SERVER = 'https://ctx.nawapolt.com'  # plugin.json's url default; an unset option arrives empty
 USER_AGENT = 'context-sync-plugin'  # Cloudflare refuses Python's own (error 1010, measured 5 Dec 2026)
@@ -70,6 +110,29 @@ class Dead(Exception):
 
 def server():
     return (os.environ.get('CLAUDE_PLUGIN_OPTION_URL') or SERVER).rstrip('/')
+
+
+def device_file(data_dir):
+    """Where this installation's id is kept (spec X40 D1, decided 12 Dec 2026): one per plugin data dir, so two Claude
+    profiles on one computer are two holders of files; under the home folder, so clearing the data dir keeps it."""
+    key = hashlib.sha256(str(Path(data_dir).resolve()).encode()).hexdigest()[:16]
+    return Path.home() / '.config' / 'context-sync' / f'device-{key}'
+
+
+def device_id(data_dir):
+    """This installation's id for the server's queue: made once, kept through logout and forget, not a secret. It
+    names which installation holds the files a person approved on the web."""
+    f = device_file(data_dir)
+    try:
+        got = f.read_text(encoding='utf-8').strip()
+        if re.fullmatch(r'[A-Za-z0-9_-]{8,64}', got):
+            return got
+    except OSError:
+        pass
+    f.parent.mkdir(parents=True, exist_ok=True)
+    new = secrets.token_urlsafe(16)
+    f.write_text(new, encoding='utf-8')
+    return new
 
 
 # --- storage: one JSON object per server URL
@@ -118,7 +181,7 @@ def save(srv, cred):
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, 'w', encoding='utf-8') as out:
         json.dump(allc, out)
-    os.replace(tmp, f)
+    replace(tmp, f)
 
 
 def forget(srv):
@@ -134,11 +197,8 @@ def locked():
     d = _file().parent
     d.mkdir(parents=True, exist_ok=True, mode=0o700)
     with open(d / 'auth.lock', 'a') as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(f, fcntl.LOCK_UN)
+        lock_file(f)
+        yield  # closing the file releases the lock
 
 
 # --- HTTP

@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/session-start-map.sh\"",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start-map.sh\"",
             "timeout": 30
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/capture.sh\" sessionstart \"${CLAUDE_PLUGIN_DATA}\"",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" capture sessionstart \"${CLAUDE_PLUGIN_DATA}\"",
             "timeout": 10
           }
         ]
@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/capture.sh\" precompact \"${CLAUDE_PLUGIN_DATA}\"",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" capture precompact \"${CLAUDE_PLUGIN_DATA}\"",
             "timeout": 10
           }
         ]
@@ -38,7 +38,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/capture.sh\" postcompact \"${CLAUDE_PLUGIN_DATA}\"",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" capture postcompact \"${CLAUDE_PLUGIN_DATA}\"",
             "timeout": 10
           }
         ]
@@ -49,7 +49,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/capture.sh\" prompt \"${CLAUDE_PLUGIN_DATA}\"",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" capture prompt \"${CLAUDE_PLUGIN_DATA}\"",
             "timeout": 10
           }
         ]
@@ -61,7 +61,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/capture.sh\" posttool \"${CLAUDE_PLUGIN_DATA}\"",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" capture posttool \"${CLAUDE_PLUGIN_DATA}\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*__review_queue",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" capture posttool \"${CLAUDE_PLUGIN_DATA}\"",
             "timeout": 10
           }
         ]
@@ -72,7 +82,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/capture.sh\" sessionend \"${CLAUDE_PLUGIN_DATA}\"",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" capture sessionend \"${CLAUDE_PLUGIN_DATA}\"",
             "timeout": 10
           }
         ]

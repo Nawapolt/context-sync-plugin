@@ -44,7 +44,6 @@ session start, at most MAX_ATTEMPTS times.
 """
 import convert
 import ctx_auth
-import fcntl
 import hashlib
 import json
 import os
@@ -222,17 +221,59 @@ FILES_LINE = ('The user chose {n} files to send: a hook is converting and upload
 FILES_ELSEWHERE_LINE = ('{n} of the chosen items are files: a file goes only to the project it was queued for, so '
                         'they stay in the queue. Tell the user briefly.'
                         + SAY.format('{n} ชิ้นเป็นไฟล์ ไฟล์ส่งได้เฉพาะโปรเจคที่เข้าคิวไว้ จึงยังอยู่ในคิว') + REPLY)
+STUCK_LINE = ('{n} items noted for the team queue could not be sent to the server for over a day ({why}). They are kept '
+              'and sent once it can be reached. Tell the user briefly, once.' + SAY.format('มี {n} เรื่องยังส่งเข้าคิวไม่ได้ ({why})') + REPLY)
+LOST_LINE = ('{n} items noted for the team queue were not kept: {why}. Tell the user briefly, once.'
+             + SAY.format('ทิ้งไป {n} เรื่องที่ส่งเข้าคิวไม่ได้: {why}') + REPLY)
+SERVER_QUEUE_LINE = ('This folder sends what is noted to the team queue on the server: list it with the review_queue tool '
+                     '(project={project}) and send what the user chooses with review_queue send.')
 RESULTS_LINE = ('Results of the last context-sync file uploads: {lines}. Tell the user briefly, once.'
                 + SAY.format('ผลส่งไฟล์รอบก่อน: {lines}') + REPLY)
 NONE_LINE = ('The user answered the context-sync queue: send nothing. All {dropped} items were dropped. Tell the '
              'user briefly; call no tool.' + SAY.format('ไม่ส่งอะไร เอาออกจากคิวแล้ว {dropped} ชิ้น') + REPLY)
-HUB_OFFER_LINE = (
-    'The user is in these context-sync projects: {names}, and this folder ({root}) is bound to none of them. Ask '
-    'once, briefly, whether they use this folder for the work of several projects. If yes, create the file '
-    '`{root}/.ctxsync.yml` containing exactly `hub: true`: from the next session, conversations here are read once '
-    'per project they choose, and nothing is sent until they approve it with /context-sync:ctx-pending. If no, do '
-    'nothing: this is not asked again for this folder.' + REPLY
+# Spec X40 C1 C2: setting up a folder in the chat. The AI runs the bind command the hook prints; it never writes the file.
+BIND_OFFER_LINE = (
+    'This folder ({root}) is not set up for context-sync, and the user can add to these projects: {names}. Before '
+    'answering, ask once, briefly, how this folder is used: (1) for the work of one project (which one), (2) for the '
+    'work of several projects (a hub), or (3) leave it as it is. If the context-sync map has a `ตั้งค่า:` line, ask '
+    'this first and its questions after, one at a time. Then run the answer with the Bash tool, exactly: (1) `{cmd} '
+    '<project slug>`, (2) `{cmd} --hub`, (3) `{cmd} --none` (in PowerShell put `& ` before it), and do what it '
+    'prints. Never write .ctxsync.yml yourself. This is asked once for this folder.'
+    + SAY.format('โฟลเดอร์นี้ใช้ทำอะไร: (1) งานของโปรเจคเดียว บอกชื่อโปรเจค (2) งานของหลายโปรเจค (3) ไม่ต้องผูก') + REPLY
 )
+BOUND_NEW_LINE = 'The folder {root} is now bound to the context-sync project {project}. Tell the user in one or two lines: {where}'
+BOUND_SERVER = ('From now on what is noted from conversations here, and the files made or changed here, wait in the '
+                'user\'s own queue on the server, seen only by them until they approve it. `queue: local` in .ctxsync.yml '
+                'keeps them on this computer instead.' + SAY.format(
+                    'ผูกโฟลเดอร์นี้กับ {project} แล้ว ต่อจากนี้เรื่องที่จดจากบทสนทนาและไฟล์ที่สร้างหรือแก้ในโฟลเดอร์นี้จะรอในคิว'
+                    'ส่วนตัวบน server เห็นเฉพาะคุณจนกว่าจะอนุมัติ') + REPLY)
+BOUND_LOCAL = ('What is noted here stays on this computer until the user approves it.'
+               + SAY.format('ผูกโฟลเดอร์นี้กับ {project} แล้ว เรื่องที่จดไว้จะอยู่ในเครื่องนี้จนกว่าคุณจะอนุมัติ') + REPLY)
+HUB_NEW_LINE = ('The folder {root} is now a context-sync hub: from the next session, the session start asks which '
+                'projects its conversations are read for. Tell the user briefly.'
+                + SAY.format('ตั้งโฟลเดอร์นี้เป็นที่ทำงานของหลายโปรเจคแล้ว session หน้าจะถามว่าให้อ่านบทสนทนาให้โปรเจคไหน') + REPLY)
+NOT_BOUND_LINE = 'This folder stays as it is; context-sync does not ask about it again. Go on with the user\'s message.'
+SETUP_ASK_LINE = 'The project map has this setup line; ask its questions now, one at a time, and follow it: {line}'
+IMPORT_ASK_LINE = (
+    'Files already in this folder were not added by themselves. After the setup questions, ask once whether to add '
+    'any of them to the project now; the user answers with numbers or "all". Then run `{cmd} <numbers, or all>` (in '
+    'PowerShell put `& ` before it) and do what it prints. If they want none, run nothing.'
+    + SAY.format('มีไฟล์เดิมในโฟลเดอร์นี้ {n} ไฟล์ จะนำเข้าโปรเจคตอนนี้ไหม ตอบเป็นเลข หรือ "ทั้งหมด"') + REPLY
+)
+IMPORT_LINE = ('{n} files are being converted and uploaded to the project in the background; their results are said '
+               'at the next session start, and a file holding a secret is refused. Tell the user briefly.'
+               + SAY.format('กำลังแปลงและอัปโหลด {n} ไฟล์อยู่เบื้องหลัง ผลจะบอกตอนเริ่ม session หน้า') + REPLY)
+BIND_REFUSED = {
+    'usage': 'usage: bind <data dir> <folder> (<project slug> [folder_id] | --hub | --none) [--local]',
+    'home': 'the home folder, or a folder above it, is never bound: ask the user for their work folder',
+    'login': 'the server does not take this computer\'s login: tell the user to type /context-sync:login, then run this '
+             'again; if it is refused after that, the account may no longer be in the organization: ask the project\'s owner',
+    'member': 'the user is not a member of a project with that slug: ask them which project, from the map',
+    'offline': 'the server could not be reached: try again in a moment',
+    'root': 'the project map names no root folder: give a folder_id after the slug',
+    'import': 'no list of files for this folder: run bind first',
+    'picks': 'answer with the numbers in the list, or all',
+}
 HUB_LINE = (
     'This folder is a context-sync hub: when a conversation here ends, it is read once for each project the user '
     'chose, and what each project\'s team should know waits in the queue until the user approves it. Read for: '
@@ -264,15 +305,18 @@ def binding(cwd):
         f = d / BIND_FILE
         if f.is_file():
             kv = {}
-            for line in f.read_text(encoding='utf-8').splitlines():
+            for line in f.read_text(encoding='utf-8-sig').splitlines():
                 key, sep, value = line.partition(':')
                 if sep:
                     kv[key.strip()] = value.split('#')[0].strip().strip('"\'')
+            # Spec X40 D7: `queue: local` keeps what is noted here on this computer; nothing of it goes to the server.
+            # Any other value written there is read as local too: a promise to keep things here fails closed.
+            local = kv.get('queue', 'server').lower() != 'server'
             if kv.get('project') and kv.get('folder_id'):
                 return {'project': kv['project'], 'folder_id': kv['folder_id'], 'extract': kv.get('extract', 'on') != 'off',
-                        'root': str(d)}
+                        'root': str(d), 'local': local}
             if kv.get('hub', '').lower() in ('true', 'yes', 'on'):
-                return {'hub': True, 'extract': kv.get('extract', 'on') != 'off', 'root': str(d)}
+                return {'hub': True, 'extract': kv.get('extract', 'on') != 'off', 'root': str(d), 'local': local}
             return None
     return None
 
@@ -342,7 +386,7 @@ class Queue:
     def __enter__(self):
         self.dir.mkdir(parents=True, exist_ok=True)
         self.lock = open(self.dir / 'pending.lock', 'w')
-        fcntl.flock(self.lock, fcntl.LOCK_EX)
+        ctx_auth.lock_file(self.lock)
         self.items = []
         if self.path.exists():
             for line in self.path.read_text(encoding='utf-8').splitlines():
@@ -351,7 +395,8 @@ class Queue:
                 except ValueError:
                     pass
         cutoff = time.time() - KEEP_DAYS * 86400
-        kept = [i for i in self.items if i.get('at', 0) >= cutoff]
+        # An entry for the server's queue not sent yet is the sync worker's to drop, which tells the user (spec X40 D2).
+        kept = [i for i in self.items if i.get('at', 0) >= cutoff or (i.get('queue') == 'server' and not i.get('synced'))]
         self.changed = len(kept) != len(self.items)
         self.items = kept
         try:
@@ -370,26 +415,31 @@ class Queue:
         self.offsets_changed = len(self.offsets) != len(offsets)
         return self
 
-    def add(self, found, project, folder_id, session_id, source):
-        """Queue what was found, skipping what is queued or decided already."""
+    def add(self, found, project, folder_id, session_id, source, server=False):
+        """Queue what was found, skipping what is queued or decided already. `server`: for the server's queue (spec X40
+        D2), sent by the sync worker; an item the extractor was unsure of has no place there and is left out."""
         have = {i['id'] for i in self.items} | set(self.decided)
         for f in found:
+            if server and f.get('unsure'):
+                continue
             iid = item_id(project, f['type'], f['title'])
             if iid in have:
                 continue
             have.add(iid)
             self.items.append({'id': iid, 'at': int(time.time()), 'project': project, 'folder_id': folder_id,
-                               'session_id': session_id, 'source': source, **f})
+                               'session_id': session_id, 'source': source, **f, **({'queue': 'server'} if server else {})})
             self.changed = True
 
-    def add_file(self, f, project, folder_id):
-        """Queue a file at its current content: an earlier entry for the same path is replaced."""
+    def add_file(self, f, project, folder_id, server=False):
+        """Queue a file at its current content: an earlier entry for the same path is replaced. `server`: for the
+        server's queue, f carrying its `rel_path` (spec X40 D3)."""
         iid = item_id(project, 'file', f'{f["path"]}\n{f["sha256"]}')
         if iid in self.decided or any(i['id'] == iid for i in self.items):
             return False
         self.items = [i for i in self.items if not (i['type'] == 'file' and i.get('path') == f['path'])]
         self.items.append({'id': iid, 'at': int(time.time()), 'project': project, 'folder_id': folder_id, 'session_id': None,
-                           'source': 'file', 'type': 'file', 'title': f['title'], 'body': size_text(f['size']), **f})
+                           'source': 'file', 'type': 'file', 'title': f['title'], 'body': size_text(f['size']), **f,
+                           **({'queue': 'server'} if server else {})})
         self.changed = True
         return True
 
@@ -447,6 +497,29 @@ def read_json(path, default):
         return default
 
 
+def folder_files(data_dir, root):
+    """(mtime, path, size) of the files under a bound folder that are offered: the types the converter reads, up to
+    the server's size, outside hidden folders, dependencies, and folders bound on their own."""
+    found, seen = [], 0
+    for d, dirs, files in os.walk(root):
+        dirs[:] = [x for x in dirs if not x.startswith('.') and x not in SKIP_DIRS and not (Path(d) / x / BIND_FILE).exists()]
+        seen += len(dirs) + len(files)
+        if seen > MAX_WALK:
+            log(data_dir, f'scan {root}: more than {MAX_WALK} entries, stopped')
+            break
+        for name in files:
+            if name.startswith(('.', '~$')) or not name.lower().endswith(FILE_TYPES):
+                continue
+            path = os.path.join(d, name)
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            if 0 < st.st_size <= MAX_FILE_BYTES:
+                found.append((st.st_mtime, path, st.st_size))
+    return found
+
+
 def scan(data_dir, bound, queue=True):
     """Queue the files under the bound folder made or changed since its last scan; returns how many.
 
@@ -456,30 +529,12 @@ def scan(data_dir, bound, queue=True):
     root = bound['root']
     Path(data_dir).mkdir(parents=True, exist_ok=True)
     lock = open(Path(data_dir) / 'scan.lock', 'w')
-    fcntl.flock(lock, fcntl.LOCK_EX)
+    ctx_auth.lock_file(lock)
     try:
         marks = read_json(Path(data_dir) / 'scan.json', {})
         started = time.time()
         since = marks.get(root)
-        found, seen = [], 0
-        if since is not None and queue:
-            for d, dirs, files in os.walk(root):
-                # Hidden folders, dependencies, and folders bound on their own are not this folder's.
-                dirs[:] = [x for x in dirs if not x.startswith('.') and x not in SKIP_DIRS and not (Path(d) / x / BIND_FILE).exists()]
-                seen += len(dirs) + len(files)
-                if seen > MAX_WALK:
-                    log(data_dir, f'scan {root}: more than {MAX_WALK} entries, stopped')
-                    break
-                for name in files:
-                    if name.startswith(('.', '~$')) or not name.lower().endswith(FILE_TYPES):
-                        continue
-                    path = os.path.join(d, name)
-                    try:
-                        st = os.stat(path)
-                    except OSError:
-                        continue
-                    if since < st.st_mtime and 0 < st.st_size <= MAX_FILE_BYTES:
-                        found.append((st.st_mtime, path, st.st_size))
+        found = [f for f in folder_files(data_dir, root) if since < f[0]] if since is not None and queue else []
         found.sort(reverse=True)
         if len(found) > MAX_FILES_PER_SCAN:
             log(data_dir, f'scan {root}: {len(found)} files changed, queued the newest {MAX_FILES_PER_SCAN}')
@@ -495,7 +550,10 @@ def scan(data_dir, bound, queue=True):
                     continue
                 if sent.get(f'{bound["folder_id"]}\n{title}', {}).get('sha256') == digest:
                     continue  # saved again without a change
-                added += q.add_file({'path': path, 'title': title, 'size': size, 'sha256': digest}, bound['project'], bound['folder_id'])
+                # Spec X40 D3: under the bound folder's own name, so two folders of one project on this computer differ.
+                rel = '/'.join((Path(root).name, *Path(title).parts))
+                added += q.add_file({'path': path, 'title': title, 'size': size, 'sha256': digest, 'rel_path': rel},
+                                    bound['project'], bound['folder_id'], server=not bound.get('local'))
         marks[root] = started
         write(Path(data_dir) / 'scan.json', json.dumps(marks))
         return added
@@ -564,11 +622,173 @@ def server():
     return (os.environ.get('CLAUDE_PLUGIN_OPTION_URL') or SERVER).rstrip('/')
 
 
+def rest(data_dir, method, path, body=None):
+    """One call to the server's queue routes (spec X40 D1): (status, answer). Status 0 is no answer (offline, not logged
+    in). A 401 refreshes the token once, as a token that expired in between is not a reason to wait a session."""
+    token = ctx_auth.access_token()
+    for again in (True, False):
+        if not token:
+            return 0, {'error': 'not logged in'}
+        req = urllib.request.Request(server() + path, None if body is None else json.dumps(body).encode(), {
+            'Authorization': f'Bearer {token}', 'Content-Type': 'application/json', 'User-Agent': USER_AGENT,
+            'X-Ctx-Device': ctx_auth.device_id(data_dir), 'X-Ctxsync-Plugin': ctx_auth.version()}, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=CALL_SECONDS) as r:
+                return r.status, json.loads(r.read() or b'{}')
+        except urllib.error.HTTPError as e:
+            if e.code == 401 and again:
+                token = ctx_auth.access_token(refused=token)
+                continue
+            try:
+                return e.code, json.loads(e.read() or b'{}')
+            except ValueError:
+                return e.code, {}
+        except (OSError, ValueError) as e:
+            return 0, {'error': type(e).__name__}
+    return 0, {}
+
+
+SYNC_BATCH = 20  # the server's SUBMIT_BATCH_MAX, per list
+
+
+def settle(data_dir, done=(), errors=None, index=None, gave_up=(), drop=()):
+    """One call's outcome, written at once under the queue's lock (index.json and lost.json with it): a worker that
+    stops after this never sends those entries again (review round 1)."""
+    now = int(time.time())
+    with Queue(data_dir) as q:
+        q.items = [i for i in q.items if i['id'] not in drop]
+        for i in q.items:
+            if i['id'] in done:
+                i['synced'] = now
+                i.pop('sync_error', None)
+            elif i['id'] in (errors or {}):
+                i['sync_error'] = errors[i['id']]
+        q.changed = True
+        if index:
+            path = Path(data_dir) / 'index.json'
+            write(path, json.dumps({**read_json(path, {}), **index}, ensure_ascii=False))
+        if gave_up:
+            # Said once at the next session start: nothing given up on goes unsaid (decision a).
+            log(data_dir, f'queue: {len(gave_up)} not kept ({"; ".join(sorted({w for _, w in gave_up}))})')
+            path = Path(data_dir) / 'lost.json'
+            write(path, json.dumps(read_json(path, []) + [{'project': i['project'], 'why': w} for i, w in gave_up], ensure_ascii=False))
+
+
+def send_queue(data_dir):
+    """Spec X40 D2 D3: what was noted for the server's queue goes up, per project and session, at most 20 a call.
+    Sent entries stay, marked synced, for KEEP_DAYS: their ids keep a later summary of the same talk out."""
+    now = int(time.time())
+    with Queue(data_dir) as q:
+        todo = [dict(i) for i in q.items if i.get('queue') == 'server' and not i.get('synced')]
+    old = [i for i in todo if i['at'] < now - KEEP_DAYS * 86400]
+    if old:
+        settle(data_dir, gave_up=[(i, f'not sent for {KEEP_DAYS} days') for i in old], drop={i['id'] for i in old})
+    groups = {}
+    for i in todo:
+        if i not in old:
+            groups.setdefault((i['project'], i.get('session_id') or '', i['type'] == 'file'), []).append(i)
+    for (project, sid, files), entries in groups.items():
+        for k in range(0, len(entries), SYNC_BATCH):
+            chunk = entries[k:k + SYNC_BATCH]
+            body = {'project': project, **({'session_id': sid} if sid else {})}
+            if files:
+                body['files'] = [{'folder_id': i['folder_id'], 'name': os.path.basename(i['path']), 'size': i['size'],
+                                  'sha256': i['sha256'], 'rel_path': i['rel_path']} for i in chunk]
+            else:
+                body['items'] = [{**({'folder_id': i['folder_id']} if i.get('folder_id') else {}),
+                                  'frontmatter': {'type': i['type'], 'title': i['title']}, 'body': i['body']} for i in chunk]
+            status, out = rest(data_dir, 'POST', '/queue', body)
+            ids = {i['id'] for i in chunk}
+            if status == 200:
+                index, gave_up, answered = {}, [], set()
+                for r in out.get('files' if files else 'results') or []:
+                    i = chunk[r['index']]
+                    answered.add(i['id'])
+                    if r.get('ok') and files:
+                        index[r['id']] = {'path': i['path'], 'title': i['title'], 'sha256': i['sha256']}
+                    elif not r.get('ok') and r.get('error') != 'replaced':
+                        gave_up.append((i, f'refused by the server ({r.get("error")})'))
+                settle(data_dir, answered, index=index, gave_up=gave_up)  # one not answered for is sent again
+            elif status == 400 and out.get('error') == 'queue_full':
+                # The map tells the user the queue is full (S6): these are not kept for later.
+                settle(data_dir, ids, gave_up=[(i, 'the team queue was full') for i in chunk])
+            elif status in (400, 403, 404) and out.get('error'):
+                # The server's own refusal (not a member, not allowed to write, not a shape it takes): waiting will
+                # not change it. A 4xx without its JSON error is a proxy or an older server: kept, as offline is.
+                settle(data_dir, ids, gave_up=[(i, f'refused by the server ({out["error"]})') for i in chunk])
+            else:
+                why = ('not logged in' if status == 401 or out.get('error') == 'not logged in'
+                       else 'the server could not be reached' if status == 0 else f'server error {status}')
+                settle(data_dir, errors={i: why for i in ids})
+
+
+def take_uploads(data_dir):
+    """Spec X40 D4: the files the user approved (on the web or in a chat) that this computer holds become upload jobs.
+    The server knows only rel_path; the full path is in index.json, kept when the file was queued."""
+    if not ctx_auth.device_file(data_dir).exists():
+        return  # this installation never sent the server's queue anything, so no file there is waiting for it
+    status, out = rest(data_dir, 'GET', '/queue/uploads')
+    if status != 200:
+        return
+    index, jobs = read_json(Path(data_dir) / 'index.json', {}), Path(data_dir) / 'uploads'
+    for u in out.get('uploads') or []:
+        job = jobs / f'q-{u["id"]}.json'
+        if job.exists():
+            continue
+        known = index.get(u['id'])
+        if known and 'report' in known:
+            report(data_dir, {'queue_id': u['id']}, known['report'])  # uploaded already; only its outcome was not heard
+            continue
+        if not known or not os.path.isfile(known['path']):
+            report(data_dir, {'queue_id': u['id']}, {'ok': False, 'reason': 'missing'})
+            continue
+        jobs.mkdir(parents=True, exist_ok=True)
+        write(job, json.dumps({'path': known['path'], 'title': known['title'], 'folder_id': u['folder_id'],
+                               'project': u['project'], 'queue_id': u['id'], 'sha256': known['sha256']}))
+
+
+def sync(data_dir):
+    """The queue worker: send what waits, take the approved files, upload them. One at a time."""
+    Path(data_dir).mkdir(parents=True, exist_ok=True)
+    lock = open(Path(data_dir) / 'sync.lock', 'w')
+    if not ctx_auth.lock_file(lock, wait=False):
+        return
+    try:
+        send_queue(data_dir)
+        take_uploads(data_dir)
+    finally:
+        lock.close()
+    extract(data_dir, 'uploads', run_upload)
+
+
+def report(data_dir, job, body):
+    """The outcome of an approved file, for the server's queue (spec X40 S4); a job of the old kind has none. Heard
+    (a 2xx, or the server's own JSON refusal), the file's line in index.json has done its work. Not heard, the
+    outcome is kept on that line and the next sync sends only it: the file is never uploaded twice."""
+    if not job.get('queue_id'):
+        return
+    qid = job['queue_id']
+    status, out = rest(data_dir, 'POST', f'/queue/uploads/{qid}', body)
+    if body['ok'] and out.get('error') == 'invalid' and out.get('field') == 'attachment_id':
+        # attach_file said unchanged with a teammate's version: the server takes only a version this user uploaded.
+        status, out = rest(data_dir, 'POST', f'/queue/uploads/{qid}', {'ok': False, 'reason': 'refused:unchanged'})
+    heard = 200 <= status < 300 or (400 <= status < 500 and status != 401 and out.get('error'))
+    with Queue(data_dir):  # the lock settle() writes index.json under
+        path = Path(data_dir) / 'index.json'
+        index = read_json(path, {})
+        if heard:
+            index.pop(qid, None)
+        else:
+            index[qid] = {**index.get(qid, {}), 'report': body}
+        write(path, json.dumps(index, ensure_ascii=False))
+
+
 def run_upload(data_dir, path):
     job = json.loads(path.read_text(encoding='utf-8'))
     file, folder_id, title = job['path'], job['folder_id'], job['title']
     if not os.path.isfile(file):
         result(data_dir, job, False, 'the file is no longer there')
+        report(data_dir, job, {'ok': False, 'reason': 'missing'})
         path.unlink()
         return
     md, note = convert.to_markdown(file)
@@ -593,6 +813,7 @@ def run_upload(data_dir, path):
         except Refused as e:
             if e.code == 'secret':
                 result(data_dir, job, False, f'refused by the server: it holds a secret ({", ".join(e.detail.get("kinds") or [])})')
+                report(data_dir, job, {'ok': False, 'reason': 'secret'})
                 path.unlink()
                 return
             if e.code == 'unchanged':
@@ -610,8 +831,13 @@ def run_upload(data_dir, path):
     else:
         raise RuntimeError('attach kept being refused')
     files = read_json(Path(data_dir) / 'files.json', {})
-    files[key] = {'attachment_id': done['id'], 'version': done['version'], 'sha256': hashlib.sha256(data).hexdigest()}
+    digest = hashlib.sha256(data).hexdigest()
+    files[key] = {'attachment_id': done['id'], 'version': done['version'], 'sha256': digest}
     write(Path(data_dir) / 'files.json', json.dumps(files, ensure_ascii=False))
+    if job.get('sha256') and job['sha256'] != digest:
+        # Approved as it was; changed since. The latest is what went up (spec X40 set 1 leftover "changed").
+        note = '; '.join(x for x in (note, 'it changed after it was approved, the latest version was sent') if x)
+    report(data_dir, job, {'ok': True, 'attachment_id': done['id'], 'version': done['version']})
     result(data_dir, job, True, note)
     path.unlink()
 
@@ -637,7 +863,7 @@ class results_lock:
 
     def __enter__(self):
         self.f = open(self.path, 'w')
-        fcntl.flock(self.f, fcntl.LOCK_EX)
+        ctx_auth.lock_file(self.f)
 
     def __exit__(self, *exc):
         self.f.close()
@@ -646,7 +872,7 @@ class results_lock:
 def write(path, text):
     tmp = path.with_suffix('.tmp')
     tmp.write_text(text, encoding='utf-8')
-    os.replace(tmp, path)
+    ctx_auth.replace(tmp, path)
 
 
 def plain(session):
@@ -699,10 +925,29 @@ def whole_lines(path):
     return size - len(tail) + tail.rfind(b'\n') + 1
 
 
+# Spec X40 E5: the extractor outlives the hook. POSIX: its own session. Windows: detached, its own process group,
+# and no console window for `claude -p`. It runs where no project's settings apply: / on POSIX, the home folder on
+# Windows (a drive root may not be readable).
+WINDOWS = os.name == 'nt'
+DETACH = ({'creationflags': subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS
+          else {'start_new_session': True})
+# Claude Code's runtime may hold its children in a job that is killed when it exits; leave it where it allows that
+# (T6b confirms). Where it does not, CreateProcess refuses the flag and the plain DETACH is used.
+BREAKAWAY = getattr(subprocess, 'CREATE_BREAKAWAY_FROM_JOB', 0)
+NO_WINDOW = {'creationflags': subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
+QUIET_DIR = os.path.expanduser('~') if WINDOWS else '/'
+
+
 def detach(*args):
     """Run a command of this script detached from the hook, which has 1.5 seconds at session end."""
-    subprocess.Popen([sys.executable, os.path.abspath(__file__), *args], cwd='/', start_new_session=True,
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    run = lambda flags: subprocess.Popen([sys.executable, os.path.abspath(__file__), *args], cwd=QUIET_DIR, **flags,
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if WINDOWS:
+        try:
+            return run({'creationflags': DETACH['creationflags'] | BREAKAWAY})
+        except OSError:
+            pass
+    run(DETACH)
 
 
 def start_extractor(data_dir):
@@ -725,9 +970,7 @@ def extract(data_dir, folder='todo', run=None):
     todo = Path(data_dir) / folder
     while True:
         lock = open(Path(data_dir) / f'{folder}.lock' if folder != 'todo' else Path(data_dir) / 'extract.lock', 'w')
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+        if not ctx_auth.lock_file(lock, wait=False):
             return
         while True:
             jobs = sorted(p for p in todo.glob('*.json') if p.name not in tried)
@@ -757,6 +1000,7 @@ def failed(data_dir, path, reason):
         path.unlink(missing_ok=True)
         if 'title' in job:
             result(data_dir, job, False, 'upload failed 3 times, see extract.log')
+            report(data_dir, job, {'ok': False, 'reason': 'refused:upload_failed'})
         elif job.get('kind') == 'compact':
             # Its part was marked read by postcompact; what came after is still the session end's to read.
             log(data_dir, f'{job.get("session_id")}: gate failed {MAX_ATTEMPTS} times, {len(job.get("items", []))} compact items left out')
@@ -770,14 +1014,26 @@ def failed(data_dir, path, reason):
 
 def ask(prompt, text, seconds=EXTRACT_SECONDS):
     """One `claude -p` call with no tools, settings or MCP. (stdout, None), or (None, why it failed)."""
-    claude = shutil.which('claude') or os.environ.get('CLAUDE_CODE_EXECPATH')
+    # Windows (spec X40 E5): the running claude.exe first, as a claude.cmd on PATH goes through cmd.exe and mangles
+    # the empty and multi-line arguments.
+    claude = ((os.environ.get('CLAUDE_CODE_EXECPATH') or shutil.which('claude')) if WINDOWS
+              else (shutil.which('claude') or os.environ.get('CLAUDE_CODE_EXECPATH')))
     try:
         r = subprocess.run([claude, '-p', '--model', EXTRACT_MODEL, '--setting-sources', '', '--strict-mcp-config',
                             '--tools', '', '--no-session-persistence', '--system-prompt', prompt],
-                           input=text, capture_output=True, text=True, timeout=seconds, cwd='/')
+                           input=text, capture_output=True, text=True, encoding='utf-8', timeout=seconds, cwd=QUIET_DIR,
+                           **NO_WINDOW)
     except (OSError, TypeError, subprocess.TimeoutExpired) as e:
         return None, f'{type(e).__name__}'
     return (r.stdout, None) if r.returncode == 0 else (None, f'exit {r.returncode}: {r.stderr.strip()[:200]}')
+
+
+def held_off(data_dir, project):
+    """Spec X40 D5: the map says `capture: off` (a viewer or guest): nothing is noted or scanned for this project."""
+    try:
+        return 'capture: off' in (Path(data_dir) / f'map-{project}.txt').read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return False
 
 
 def about(data_dir, project):
@@ -813,10 +1069,12 @@ def card(data_dir, project):
     return CARD_PROMPT.format(lines=' / '.join(mine)) if mine else ''
 
 
-def members(data_dir):
-    """The user's projects as [(slug, name)], from the map the SessionStart hook cached for a folder bound to
-    none: the server's pick list when they are in several, that one project's map when in one. A project joined
-    since that map was fetched shows from the next session on."""
+VIEW_ROLES = ('ผู้อ่าน', 'แขก')  # the pick list's role words (src/core/config.ts roles) of those who cannot add
+
+
+def projects(data_dir):
+    """[(slug, name, can add)] from the map cached for a folder bound to nothing (spec X40 A1b C1): the pick list's
+    ` · <role>`, or a one-project map's `capture: off` (a viewer's or guest's)."""
     option = os.environ.get('CLAUDE_PLUGIN_OPTION_PROJECT', '').strip()
     try:
         lines = (Path(data_dir) / f'map-{option or "default"}.txt').read_text(encoding='utf-8').splitlines()
@@ -824,8 +1082,15 @@ def members(data_dir):
         return []
     m = re.match(r'# แผนที่ context-sync: (.+) \(([a-z0-9_-]+)\)$', lines[0]) if lines else None
     if m:
-        return [(m.group(2), m.group(1).strip())]
-    return [(x.group(1), x.group(2).strip()) for x in (re.match(r'- ([a-z0-9_-]+): (.*)$', l) for l in lines[1:]) if x]
+        return [(m.group(2), m.group(1).strip(), 'capture: off' not in lines)]
+    return [(x.group(1), x.group(2).strip(), x.group(3) not in VIEW_ROLES)
+            for x in (re.match(r'- ([a-z0-9_-]+): (.*?)(?: · ([^·]+))?$', l) for l in lines[1:]) if x]
+
+
+def members(data_dir):
+    """The user's projects as [(slug, name)] (see projects): a project joined since that map was fetched shows
+    from the next session on."""
+    return [(p, n) for p, n, _ in projects(data_dir)]
 
 
 class hub_state:
@@ -837,7 +1102,7 @@ class hub_state:
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.lock = open(self.path.with_suffix('.lock'), 'w')
-        fcntl.flock(self.lock, fcntl.LOCK_EX)
+        ctx_auth.lock_file(self.lock)
         self.all = read_json(self.path, {})
         self.projects = dict(self.all.get(self.root) or {})
         return self
@@ -848,9 +1113,41 @@ class hub_state:
         self.lock.close()
 
 
+
 def hub_on(data_dir, root):
     with hub_state(data_dir, root) as h:
         return [p for p, v in h.projects.items() if v == 'on'][:HUB_MAX_PROJECTS]
+
+
+def cache_map(path, body):
+    """Keep a map for later: without the lines acted on once (the news, the catch-up, the setup line; spec X38 A B,
+    X40 C3), as session-start-map.sh keeps its cache, which it shows again when a fetch fails."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    once = ('มีอะไรใหม่ (', 'ตั้งแต่ครั้งก่อน:', 'ตั้งค่า:')
+    write(path, ''.join(l for l in body.splitlines(keepends=True) if not l.startswith(once)))
+
+
+def get_map(project, seconds=CALL_SECONDS):
+    """(status, map text) from the server; status 0 is no answer or not logged in. None is the map of a folder bound
+    to nothing: the user's only project, or the list to pick from (a project may be named `default`)."""
+    try:
+        token = ctx_auth.access_token()
+    except Exception:  # a keychain or lock that fails: as for a network failure
+        return 0, ''
+    if not token:
+        return 0, ''
+    # quiet=1: kept, never shown, so it must not use up the map's once-only release notices (spec X38 B).
+    query = 'quiet=1' if project is None else f'project={urllib.parse.quote(project)}&quiet=1'
+    req = urllib.request.Request(f'{server()}/map?{query}', headers={'Authorization': f'Bearer {token}', 'User-Agent': USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=seconds) as r:
+            body = r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, ''
+    except (OSError, ValueError):
+        return 0, ''
+    # A captive portal or proxy can answer 200 with its own page: only a body that starts like a map is one.
+    return (200, body) if body.startswith('# แผนที่ context-sync') else (0, '')
 
 
 def fetch_map(data_dir, project):
@@ -859,22 +1156,9 @@ def fetch_map(data_dir, project):
     f = Path(data_dir) / f'map-{project}.txt'
     if f.exists() and time.time() - f.stat().st_mtime < MAP_FRESH_HOURS * 3600:
         return
-    try:
-        token = ctx_auth.access_token()
-    except Exception:  # a keychain or lock that fails: keep what is there, as for a network failure
-        return
-    if not token:
-        return
-    # quiet=1: kept for the gate, never shown, so it must not use up the map's once-only release notices (spec X38 B).
-    req = urllib.request.Request(f'{server()}/map?project={urllib.parse.quote(project)}&quiet=1',
-                                 headers={'Authorization': f'Bearer {token}', 'User-Agent': USER_AGENT})
-    try:
-        with urllib.request.urlopen(req, timeout=CALL_SECONDS) as r:
-            body = r.read().decode()
-    except (OSError, ValueError):
-        return
-    if body.startswith('# แผนที่ context-sync'):
-        write(f, body)
+    status, body = get_map(project)
+    if status == 200:
+        cache_map(f, body)
 
 
 def gate(data_dir, project, transcript, start, end):
@@ -909,6 +1193,9 @@ def run_compact(data_dir, path, job):
     """Items a compact summary named (postcompact) reach the queue only if the gate lets the part of the
     conversation the summary covered through."""
     transcript = Path(job['transcript_path'])
+    if held_off(data_dir, job['project']):  # spec X40 D5: the role changed since the job was written
+        path.unlink()
+        return
     if not transcript.is_file():
         log(data_dir, f'{job["session_id"]}: transcript gone, {len(job["items"])} compact items left out')
         path.unlink()
@@ -921,7 +1208,7 @@ def run_compact(data_dir, path, job):
         skipped(data_dir, job['session_id'], job['project'], reason)
     else:
         with Queue(data_dir) as q:
-            q.add(job['items'], job['project'], job['folder_id'], job['session_id'], 'postcompact')
+            q.add(job['items'], job['project'], job['folder_id'], job['session_id'], 'postcompact', bool(job.get('server')))
     path.unlink()
 
 
@@ -965,6 +1252,11 @@ def run_job(data_dir, path):
     if 'projects' in job:
         run_hub(data_dir, path, job, transcript, text, start, end)
         return
+    if held_off(data_dir, job['project']):  # spec X40 D5: the role changed since the job was written
+        with Queue(data_dir) as q:
+            q.read_to(sid, end)
+        path.unlink()
+        return
     verdict, reason = gate(data_dir, job['project'], transcript, start, end)
     if verdict is None:
         failed(data_dir, path, reason)
@@ -982,7 +1274,8 @@ def run_job(data_dir, path):
         return
     with Queue(data_dir) as q:
         dropped = []
-        q.add(items(out.splitlines(), job['project'], stop=False, dropped=dropped), job['project'], job['folder_id'], sid, 'stop')
+        q.add(items(out.splitlines(), job['project'], stop=False, dropped=dropped), job['project'], job['folder_id'], sid, 'stop',
+              bool(job.get('server')))
         if dropped:
             log(data_dir, f'{sid}: left out {len(dropped)} lines named as another project ({", ".join(sorted(set(dropped)))})')
         q.read_to(sid, end)
@@ -999,6 +1292,9 @@ def run_hub(data_dir, path, job, transcript, text, start, end):
         noted = [(i['project'], i['title']) for i in q.items if i.get('session_id') == sid]
     for p in job['projects'][:HUB_MAX_PROJECTS]:
         fetch_map(data_dir, p)
+        if held_off(data_dir, p):  # spec X40 D5, read from the map just fetched
+            counts.append(f'{p} capture off')
+            continue
         verdict, reason = gate(data_dir, p, transcript, start, end)
         if verdict is None:
             failed(data_dir, path, f'{p}: {reason}')
@@ -1026,7 +1322,7 @@ def run_hub(data_dir, path, job, transcript, text, start, end):
     log(data_dir, f'{sid}: hub {"; ".join(counts) or "no project"}')
     with Queue(data_dir) as q:
         for p, v in full.items():
-            q.add(v, p, None, sid, job.get('source', 'stop'))
+            q.add(v, p, None, sid, job.get('source', 'stop'), bool(job.get('server')))
         q.read_to(sid, end)
     path.unlink()
 
@@ -1052,6 +1348,27 @@ def print_results(data_dir, projects):
             f'{r["title"]} {SENT if r["ok"] else NOT_SENT}{": " + r["note"] if r["note"] else ""}' for r in mine)))
 
 
+def local_items(q):
+    """What waits on this computer for the user's answer: not the entries for the server's queue (spec X40 D6 D7)."""
+    return [i for i in q.items if i.get('queue') != 'server']
+
+
+def print_server_queue(data_dir, projects):
+    """Spec X40 D2: entries the server has not taken for over a day, and those given up on, said once."""
+    day = time.time() - 86400
+    path = Path(data_dir) / 'lost.json'
+    with Queue(data_dir) as q:
+        stuck = [i for i in q.items if i.get('queue') == 'server' and not i.get('synced') and i['project'] in projects and i['at'] < day]
+        gone = read_json(path, [])
+        mine = [g for g in gone if g.get('project') in projects]
+        if mine:
+            write(path, json.dumps([g for g in gone if g not in mine], ensure_ascii=False))
+    if stuck:
+        print(STUCK_LINE.format(n=len(stuck), why=stuck[-1].get('sync_error') or 'not tried yet'))
+    if mine:
+        print(LOST_LINE.format(n=len(mine), why='; '.join(sorted({g['why'] for g in mine}))))
+
+
 def print_pending(waiting):
     if waiting:
         kinds = {}
@@ -1073,7 +1390,8 @@ def hub_job(data_dir, hub, hook):
         return
     todo = Path(data_dir) / 'todo'
     todo.mkdir(parents=True, exist_ok=True)
-    write(todo / f'{sid}-{time.time_ns()}.json', json.dumps({'session_id': sid, 'transcript_path': transcript, 'projects': on}))
+    write(todo / f'{sid}-{time.time_ns()}.json', json.dumps({'session_id': sid, 'transcript_path': transcript, 'projects': on,
+                                                            'server': not hub.get('local')}))
     start_extractor(data_dir)
 
 
@@ -1173,7 +1491,7 @@ def hub_files(data_dir, job):
     roots = {}
     for p in {v[1] for _, v in newest}:
         fetch_map(data_dir, p)
-        roots[p] = map_root(data_dir, p)
+        roots[p] = None if held_off(data_dir, p) else map_root(data_dir, p)  # spec X40 D5: no folder, not queued
     sent = read_json(Path(data_dir) / 'files.json', {})
     added = 0
     with Queue(data_dir) as q:
@@ -1189,7 +1507,9 @@ def hub_files(data_dir, job):
                 continue
             if sent.get(f'{folder}\n{title}', {}).get('sha256') == digest:
                 continue
-            added += q.add_file({'path': path, 'title': title, 'size': size, 'sha256': digest}, project, folder)
+            rel = f'{Path(root).name}/{title}'
+            added += q.add_file({'path': path, 'title': title, 'size': size, 'sha256': digest, 'rel_path': rel}, project, folder,
+                                server=bool(job.get('server')))
     return added
 
 
@@ -1209,30 +1529,165 @@ def hub_start(data_dir, hub, hook, capture):
         print(HUB_ASK_LINE.format(names=', '.join(f'`{p}` ({n})' for p, n in new)))
     print_results(data_dir, set(on))
     with Queue(data_dir) as q:
-        print_pending([i for i in q.items if i['project'] in on and i.get('session_id') != hook.get('session_id')])
+        print_pending([i for i in local_items(q) if i['project'] in on and i.get('session_id') != hook.get('session_id')])
+    print_server_queue(data_dir, set(on))
 
 
-def offer_hub(data_dir, hook, capture):
-    """A folder bound to nothing, for someone in projects: offer once to make it a hub (X34)."""
-    known = members(data_dir)
-    here = Path(hook.get('cwd') or os.getcwd()).resolve()
-    root, home = str(here), Path.home().resolve()
-    # Never the home folder or one above it: a `hub: true` there would make every folder under home a hub.
-    if not capture or not known or here == home or here in home.parents:
-        return
+def never_bound(here):
+    """The home folder, one above it, or a drive's root: a binding there would cover every folder under it."""
+    home = Path.home().resolve()
+    return here == home or here in home.parents or here == Path(here.anchor)
+
+
+def mark_offered(data_dir, here):
     f = Path(data_dir) / 'offered.json'
     offered = read_json(f, [])
-    if root in offered:
+    if str(here) not in offered:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        write(f, json.dumps([*offered, str(here)][-500:], ensure_ascii=False))
+
+
+def command(data_dir, here, cmd):
+    """The command the AI runs, in full: it knows neither this Python (often no `python3` on Windows) nor these paths."""
+    return f'"{sys.executable}" "{os.path.abspath(__file__)}" {cmd} "{data_dir}" "{here}"'
+
+
+def offer_bind(data_dir, hook, capture):
+    """Spec X40 C1: at the first message in a folder set up for nothing, for someone who can add to a project, offer
+    once to bind it. Not at session start: the map hook runs beside this one, so its map is not cached yet."""
+    here = Path(hook.get('cwd') or os.getcwd()).resolve()
+    if not capture or never_bound(here) or str(here) in read_json(Path(data_dir) / 'offered.json', []):
         return
-    f.parent.mkdir(parents=True, exist_ok=True)
-    write(f, json.dumps([*offered, root][-500:], ensure_ascii=False))
-    print(HUB_OFFER_LINE.format(names=', '.join(f'`{p}`' for p, _ in known), root=root))
+    # Spec X40 C1: fetched only when there is no map yet (the map hook keeps it fresh), and briefly: this hook runs
+    # on every message and has 10 seconds.
+    which = os.environ.get('CLAUDE_PLUGIN_OPTION_PROJECT', '').strip() or 'default'
+    f = Path(data_dir) / f'map-{which}.txt'
+    if not f.exists():
+        status, body = get_map(None if which == 'default' else which, seconds=3)
+        if status == 200:
+            cache_map(f, body)
+    mine = [(p, n) for p, n, writes in projects(data_dir) if writes]
+    if not mine:
+        return  # not marked: asked once they are in a project they can add to
+    mark_offered(data_dir, here)
+    print(BIND_OFFER_LINE.format(root=here, names=', '.join(f'`{p}` ({n})' for p, n in mine), cmd=command(data_dir, here, 'bind')))
+
+
+def set_bind(root, keys, drop):
+    """Write .ctxsync.yml keeping the lines it already has (an `extract: off`, a comment): only `keys` change."""
+    f = Path(root) / BIND_FILE
+    try:
+        lines = f.read_text(encoding='utf-8-sig').splitlines()
+    except OSError:
+        lines = []
+    out, seen = [], set()
+    for line in lines:
+        key, sep, _ = line.partition(':')
+        key = key.strip()
+        if sep and key in drop:
+            continue
+        if sep and key in keys:
+            if key not in seen:
+                out.append(f'{key}: {keys[key]}')
+                seen.add(key)
+            continue
+        out.append(line)
+    write(f, '\n'.join(out + [f'{k}: {v}' for k, v in keys.items() if k not in seen]) + '\n')
+
+
+def run_bind(data_dir, args):
+    """Spec X40 C2: `bind <data dir> <folder> (<slug> [folder_id] | --hub | --none) [--local]`. Exit 1 with the reason
+    when it refuses, so the AI says why."""
+    def refused(why):
+        print(f'context-sync bind: {BIND_REFUSED[why]}')
+        return 1
+    rest = [a for a in args[1:] if a != '--local']
+    if not args or not rest:
+        return refused('usage')
+    here, local = Path(args[0]).expanduser().resolve(), '--local' in args
+    if never_bound(here):
+        return refused('home')
+    if rest[0] == '--none':
+        mark_offered(data_dir, here)
+        print(NOT_BOUND_LINE)
+        return 0
+    queue = {'queue': 'local'} if local else {}
+    if rest[0] == '--hub':
+        set_bind(here, {'hub': 'true', **queue}, drop=('project', 'folder_id'))
+        mark_offered(data_dir, here)
+        print(HUB_NEW_LINE.format(root=here))
+        return 0
+    slug = rest[0]
+    if not ctx_auth.access_token():
+        return refused('login')
+    status, text = get_map(slug)
+    if status == 401:
+        return refused('login')
+    if status in (403, 404):
+        return refused('member')
+    if status != 200:
+        return refused('offline')
+    # The server also finds a project by another spelling or an alias: the file and every hook use its own slug.
+    m = re.match(r'# แผนที่ context-sync: .+ \(([a-z0-9_-]+)\)$', text.splitlines()[0])
+    slug = m.group(1) if m else slug
+    cache_map(Path(data_dir) / f'map-{slug}.txt', text)  # read by held_off and map_root
+    folder_id = rest[1] if len(rest) > 1 else map_root(data_dir, slug)
+    if not folder_id:
+        return refused('root')
+    set_bind(here, {'project': slug, 'folder_id': folder_id, **queue}, drop=('hub',))
+    mark_offered(data_dir, here)
+    bound = binding(here)
+    scan(data_dir, bound, queue=False)  # files from before the binding are not queued (they may be imported below)
+    print(BOUND_NEW_LINE.format(root=here, project=slug, where=(BOUND_LOCAL if bound['local'] else BOUND_SERVER).format(project=slug)))
+    lines = text.splitlines()
+    setup = [l for l in lines if l.startswith('ตั้งค่า:')]
+    if setup:
+        print(SETUP_ASK_LINE.format(line=setup[0]))
+    # Spec X40 C4: the files already here, offered once, for one project the user can add to.
+    files = sorted(folder_files(data_dir, str(here)), reverse=True)[:MAX_FILES_PER_SCAN] if 'capture: off' not in lines else []
+    if files:
+        write(Path(data_dir) / 'import.json', json.dumps({'root': str(here), 'project': slug, 'folder_id': folder_id,
+                                                           'at': int(time.time()), 'files': [p for _, p, _ in files]}, ensure_ascii=False))
+        print(IMPORT_ASK_LINE.format(cmd=command(data_dir, here, 'import'), n=len(files)))
+        for n, (_, path, size) in enumerate(files, 1):
+            print(f'{n}. {os.path.relpath(path, here)} ({max(1, round(size / 1024))} KB)')
+    return 0
+
+
+def run_import(data_dir, args):
+    """Spec X40 C4: `import <data dir> <folder> <numbers… | all>`: the chosen files of the list bind gave go up through
+    the upload worker (converted, scanned for secrets), not through the queue: the user chose them in the chat."""
+    def refused(why):
+        print(f'context-sync import: {BIND_REFUSED[why]}')
+        return 1
+    here = Path(args[0]).expanduser().resolve() if args else None
+    job = read_json(Path(data_dir) / 'import.json', {})
+    if not here or job.get('root') != str(here) or time.time() - job.get('at', 0) > 86400:
+        return refused('import')
+    files, words = job['files'], ' '.join(args[1:]).lower()
+    if 'all' in words or 'ทั้งหมด' in words:
+        chosen = files
+    else:
+        nums = [int(n) for n in re.findall(r'\d+', words)]
+        if not nums or any(not 1 <= n <= len(files) for n in nums):
+            return refused('picks')
+        chosen = [files[n - 1] for n in dict.fromkeys(nums)]
+    uploads = Path(data_dir) / 'uploads'
+    uploads.mkdir(parents=True, exist_ok=True)
+    for path in chosen:
+        name = hashlib.sha256(path.encode()).hexdigest()[:12]
+        write(uploads / f'import-{name}.json', json.dumps({'path': path, 'title': os.path.relpath(path, here),
+                                                            'folder_id': job['folder_id'], 'project': job['project']}, ensure_ascii=False))
+    (Path(data_dir) / 'import.json').unlink()
+    detach('upload', data_dir)
+    print(IMPORT_LINE.format(n=len(chosen)))
+    return 0
 
 
 def main(cmd, data_dir, session, stdin):
     if not data_dir:
         return
-    hook = json.loads(stdin.read() or '{}') if cmd not in ('list', 'extract', 'scan', 'upload', 'hubfiles') else {}
+    hook = json.loads(stdin.read() or '{}') if cmd not in ('list', 'extract', 'scan', 'upload', 'hubfiles', 'sync') else {}
     bound = binding(hook.get('cwd') or os.getcwd())
     # A hub folder takes its own paths below; everything written for one bound project stays as it was.
     hub = bound if bound and bound.get('hub') else None
@@ -1241,6 +1696,10 @@ def main(cmd, data_dir, session, stdin):
     # The capture option (X25). Claude Code passes it only once the user has set it (measured: unset
     # means no variable at all, whatever the manifest's default), so only an explicit false turns it off.
     capture = os.environ.get('CLAUDE_PLUGIN_OPTION_CAPTURE', '').strip().lower() != 'false'
+    # Spec X40 D5: a project whose map says `capture: off` is held as the option holds it, without saying the option is off.
+    held = bool(bound) and held_off(data_dir, bound['project'])
+    capture = capture and not held
+    server = not (bound or hub or {}).get('local')
 
     if cmd == 'precompact':
         if bound and capture:
@@ -1275,7 +1734,7 @@ def main(cmd, data_dir, session, stdin):
             todo.mkdir(parents=True, exist_ok=True)
             write(todo / f'{sid}-{time.time_ns()}.json', json.dumps({
                 'kind': 'compact', 'session_id': sid, 'transcript_path': transcript, 'project': bound['project'],
-                'folder_id': bound['folder_id'], 'start': max(0, start), 'end': end, 'items': found}))
+                'folder_id': bound['folder_id'], 'start': max(0, start), 'end': end, 'items': found, 'server': server}))
             start_extractor(data_dir)
 
     elif cmd == 'sessionend':
@@ -1286,7 +1745,8 @@ def main(cmd, data_dir, session, stdin):
                 if plain(sid) and transcript:
                     jobs = Path(data_dir) / 'hubfiles'
                     jobs.mkdir(parents=True, exist_ok=True)
-                    write(jobs / f'{sid}.json', json.dumps({'session_id': sid, 'transcript_path': transcript, 'root': hub['root']}))
+                    write(jobs / f'{sid}.json', json.dumps({'session_id': sid, 'transcript_path': transcript, 'root': hub['root'],
+                                                             'server': server}))
                     detach('hubfiles', data_dir)
             elif plain(sid):
                 with Queue(data_dir) as q:
@@ -1307,7 +1767,7 @@ def main(cmd, data_dir, session, stdin):
         todo.mkdir(parents=True, exist_ok=True)
         # One file per ending: a session resumed and ended again while its last job runs gets a new job.
         write(todo / f'{sid}-{time.time_ns()}.json', json.dumps({'session_id': sid, 'transcript_path': transcript,
-                                               'project': bound['project'], 'folder_id': bound['folder_id']}))
+                                               'project': bound['project'], 'folder_id': bound['folder_id'], 'server': server}))
         start_extractor(data_dir)
 
     elif cmd == 'bound':
@@ -1317,15 +1777,20 @@ def main(cmd, data_dir, session, stdin):
 
     elif cmd == 'extract':
         extract(data_dir)
+        sync(data_dir)  # what the extractor just noted goes to the server's queue now, not at the next session
 
     elif cmd == 'scan':
         # Detached from SessionEnd, with the session's folder as the third argument.
         found = binding(session) if session else None
-        if found:
+        if found and not found.get('hub') and not held_off(data_dir, found['project']):
             scan(data_dir, found)
+        sync(data_dir)
 
     elif cmd == 'upload':
         extract(data_dir, 'uploads', run_upload)
+
+    elif cmd == 'sync':
+        sync(data_dir)
 
     elif cmd == 'hubfiles':
         # Detached from a hub's SessionEnd: one job per session, taken out once its files are queued.
@@ -1335,14 +1800,15 @@ def main(cmd, data_dir, session, stdin):
             except Exception as e:  # one bad job must not hold the ones after it
                 log(data_dir, f'hub files {f.name}: {type(e).__name__}: {e}')
             f.unlink(missing_ok=True)
+        sync(data_dir)
 
     elif cmd == 'sessionstart':
         if bound and capture:
             scan(data_dir, bound)
             if bound['extract']:
-                sweep(data_dir, {'project': bound['project'], 'folder_id': bound['folder_id']}, hook)
+                sweep(data_dir, {'project': bound['project'], 'folder_id': bound['folder_id'], 'server': server}, hook)
         elif hub and capture and hub['extract'] and hub_on(data_dir, hub['root']):
-            sweep(data_dir, {'projects': hub_on(data_dir, hub['root'])}, hook)
+            sweep(data_dir, {'projects': hub_on(data_dir, hub['root']), 'server': server}, hook)
         elif hub and not capture and hook.get('session_id'):
             with Queue(data_dir) as q:
                 q.never(hook['session_id'])
@@ -1358,25 +1824,31 @@ def main(cmd, data_dir, session, stdin):
             start_extractor(data_dir)
         if any((Path(data_dir) / 'uploads').glob('*.json')):
             detach('upload', data_dir)
+        # Spec X40 D2 D4: what waits for the server's queue, and the files approved since. Not waited for.
+        if (bound or hub) and server:
+            detach('sync', data_dir)
         if hub:
             hub_start(data_dir, hub, hook, capture)
             return
         if not bound:
-            offer_hub(data_dir, hook, capture)
             return
         print(BOUND_LINE.format(**{k: bound[k] for k in ('project', 'folder_id')}))
-        if not capture:
+        if not capture and not held:
             print(OFF_LINE)
         print_results(data_dir, {bound['project']})
         with Queue(data_dir) as q:
-            mine = [i for i in q.items if i['project'] == bound['project'] and i.get('session_id') != hook.get('session_id')]
+            mine = [i for i in local_items(q) if i['project'] == bound['project'] and i.get('session_id') != hook.get('session_id')]
         print_pending(mine)
+        print_server_queue(data_dir, {bound['project']})
 
     elif cmd == 'list':
         if hub:
             on = hub_on(data_dir, hub['root'])
             with Queue(data_dir) as q:
-                mine = [i for p in on for i in q.items if i['project'] == p]
+                mine = [i for p in on for i in local_items(q) if i['project'] == p]
+            if server:
+                for p in on:
+                    print(SERVER_QUEUE_LINE.format(project=p))
             if not mine:
                 print(LIST_HUB_EMPTY.format(on=', '.join(on) or LIST_HUB_NONE))
                 return
@@ -1393,8 +1865,10 @@ def main(cmd, data_dir, session, stdin):
         if not bound:
             print(LIST_UNBOUND.format(bind=BIND_FILE))
             return
+        if server:
+            print(SERVER_QUEUE_LINE.format(project=bound['project']))
         with Queue(data_dir) as q:
-            mine = [i for i in q.items if i['project'] == bound['project']]
+            mine = [i for i in local_items(q) if i['project'] == bound['project']]
         skip = Path(data_dir) / 'skipped.jsonl'
         recent = [x for x in map(json.loads, skip.read_text(encoding='utf-8').splitlines() if skip.exists() else [])
                   if x.get('project') == bound['project'] and x.get('at', 0) > time.time() - SKIPPED_SHOW_DAYS * 86400]
@@ -1415,6 +1889,8 @@ def main(cmd, data_dir, session, stdin):
             write(path, json.dumps({'at': int(time.time()), 'project': bound['project'], 'ids': [i['id'] for i in mine]}))
 
     elif cmd == 'prompt':
+        if not bound and not hub:
+            offer_bind(data_dir, hook, capture)
         if hub and keep_answer(data_dir, hub, ' '.join((hook.get('prompt') or '').split())):
             return
         path = shown_path(data_dir, hook.get('session_id'))
@@ -1475,6 +1951,10 @@ def main(cmd, data_dir, session, stdin):
                   and (k != 'project' or not i['folder_id'])} for i in send], ensure_ascii=False)))
 
     elif cmd == 'posttool':
+        if (hook.get('tool_name') or '').endswith('__review_queue'):
+            # Spec X40 D4: a file approved in the chat goes up now; the worker asks the server what was approved.
+            detach('sync', data_dir)
+            return
         if not bound and not hub:
             return
         try:
@@ -1561,6 +2041,17 @@ def answer(text, count):
 if __name__ == '__main__':
     try:
         args = sys.argv[1:] + ['', '', '']
+        if args[0] in ('bind', 'import') and args[1]:
+            # Run by the AI, not a hook: it fails with its reason and exit 1, so the AI tells the user.
+            Path(args[1]).mkdir(parents=True, exist_ok=True)
+            # Not through run.sh, so not under its PYTHONUTF8: Thai on a cp1252 or cp874 console must still print, and
+            # the upload worker and converter started from here get it as a hook-run one does.
+            os.environ['PYTHONUTF8'] = '1'
+            for stream in (sys.stdout, sys.stderr):
+                stream.reconfigure(encoding='utf-8', errors='backslashreplace')
+            sys.exit((run_bind if args[0] == 'bind' else run_import)(args[1], sys.argv[3:]))
         main(args[0], args[1], args[2], sys.stdin)
     except Exception as e:  # a hook must never break the session; the reason goes to stderr
         print(f'context-sync capture: {type(e).__name__}: {e}', file=sys.stderr)
+        if sys.argv[1:2] in (['bind'], ['import']):
+            sys.exit(1)

@@ -91,6 +91,8 @@ def to_markdown(path):
         try:
             src = escaped_docx(path, folder) if ext == '.docx' else path
             r = subprocess.run([tool, '-q', '--from', MARKITDOWN, 'markitdown', src], capture_output=True, text=True,
+                               # No console window from the detached upload worker on Windows (spec X40 E5).
+                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
                                encoding='utf-8', errors='replace', timeout=CONVERT_SECONDS, cwd=folder)
         except Exception as e:  # whatever fails here, the original still goes up
             return None, f'conversion failed ({type(e).__name__}): its text is not searchable'

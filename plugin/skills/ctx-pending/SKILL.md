@@ -1,16 +1,20 @@
 ---
 name: ctx-pending
 description: Review the context-sync capture queue (items noted when a conversation was compacted or ended, and files made or changed in the bound folder) and send the ones the user approves to the team. Use when the session start said items are waiting ("ค้างจาก session ก่อน"), or the user asks what is waiting to be shared ("มีอะไรค้างส่งบ้าง", "ctx pending").
-allowed-tools: Bash(python3 "${CLAUDE_PLUGIN_ROOT}/hooks/capture.py" list *)
+allowed-tools: Bash(sh "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh" capture list *)
 ---
 
 # The capture queue
 
-!`python3 "${CLAUDE_PLUGIN_ROOT}/hooks/capture.py" list "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_SESSION_ID}"`
+!`sh "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh" capture list "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_SESSION_ID}"`
 
-Nothing above has left this machine. It goes to the team only when the user says so.
+The numbered items above, if any, have not left this machine. They go to the team only when the user says so.
 
-## What to do
+## The team queue on the server
+
+If a line above says this folder sends what is noted to the team queue on the server, that queue is where most items wait: call `review_queue` with `action: list` and the project it names, show the list in the user's language (these are on the server already, seen only by the user until they choose), and ask once which to keep for the team. Send the ones they choose with `review_queue` `action: send` and their ids, drop the ones they decline with `action: reject`. Never send on your own reading. A file sent this way is uploaded by this computer in the background; its result comes at the next session start. Items numbered in the list above, if any, are older ones kept on this computer: handle them as below.
+
+## What to do with the list above
 
 1. If a line says conversations were left out by the session gate, tell the user in one line, with the reason given: nothing from them was queued.
 2. If the folder is not bound or the queue is empty, say so in one line and stop. In a hub folder the list is grouped by project (`-> <project>`): show it grouped, with its numbers; each item goes to its own project.

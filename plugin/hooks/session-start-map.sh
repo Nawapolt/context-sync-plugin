@@ -12,19 +12,16 @@
 #
 # Output is plain text whose first line never starts with "{" (Claude Code drops stdout that looks like broken JSON).
 url="${CLAUDE_PLUGIN_OPTION_URL:-https://ctx.nawapolt.com}"
-# No real python3 (a Mac without the Command Line Tools has a stub that opens an install dialog): as capture.sh.
-py=$(command -v python3)
-if [ -z "$py" ] || { [ "$py" = /usr/bin/python3 ] && [ "$(uname)" = Darwin ] && ! xcode-select -p >/dev/null 2>&1; }; then
-  echo "context-sync needs python3 on this computer (on a Mac: xcode-select --install). Tell the user. Speak to the user in their own language."
-  exit 0
-fi
+# No usable Python (spec X40 E2): run.sh says how to get one on this OS, and the session goes on.
+run="$(dirname "$0")/run.sh"
+sh "$run" check || exit 0
 # Exit 1: not logged in. Exit 3: logged in, but offline, so no token now (the cached map follows).
-token="$("$py" "$(dirname "$0")/ctx_auth.py" token 2>/dev/null)"
+token="$(sh "$run" auth token 2>/dev/null)"
 auth=$?
 cache_dir="${CLAUDE_PLUGIN_DATA:-$HOME/.cache/context-sync}"
 # Which project (X27): the one the session's folder is bound to (.ctxsync.yml, read by capture.py from the
 # hook's JSON on stdin), else the option, else the server's choice (your only project, or a list to pick from).
-bound="$(python3 "$(dirname "$0")/capture.py" bound "$cache_dir" 2>/dev/null)"
+bound="$(sh "$run" capture bound "$cache_dir" 2>/dev/null)"
 project="${bound:-${CLAUDE_PLUGIN_OPTION_PROJECT:-}}"
 cache="$cache_dir/map-${project:-default}.txt"
 
@@ -42,15 +39,15 @@ if [ -n "$token" ]; then
   code="$(fetch)"
   # 401 to an unexpired token: it was revoked (on the web). One forced refresh; refused too forgets the login.
   if [ "$code" = "401" ]; then
-    token="$(printf '%s' "$token" | "$py" "$(dirname "$0")/ctx_auth.py" token --refused 2>/dev/null)"
+    token="$(printf '%s' "$token" | sh "$run" auth token --refused 2>/dev/null)"
     auth=$?
     [ -n "$token" ] && code="$(fetch)"
   fi
   # A captive portal or proxy can answer 200 with its own page: only a body that starts like a map replaces the cache.
   if [ "$code" = "200" ] && head -n 1 "$tmp" | grep -q '^# แผนที่ context-sync'; then
-    # The news line and the catch-up line are told once (spec X38 B, A): the cache, shown again when a fetch fails,
-    # keeps the map without them.
-    mkdir -p "$cache_dir" && grep -v -e '^มีอะไรใหม่ (' -e '^ตั้งแต่ครั้งก่อน:' "$tmp" > "$cache" 2>/dev/null
+    # The news line, the catch-up line and the setup line are acted on once (spec X38 B, A; X40 C3): the cache, shown
+    # again when a fetch fails, keeps the map without them, so an offline session does not ask the setup again.
+    mkdir -p "$cache_dir" && grep -v -e '^มีอะไรใหม่ (' -e '^ตั้งแต่ครั้งก่อน:' -e '^ตั้งค่า:' "$tmp" > "$cache" 2>/dev/null
     cat "$tmp"
     exit 0
   fi

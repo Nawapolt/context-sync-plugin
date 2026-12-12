@@ -1,6 +1,6 @@
 {
   "name": "context-sync",
-  "version": "0.17.0",
+  "version": "0.18.0",
   "description": "Shared project context for a team's AI sessions: the MCP connection, the project map at session start, and the rules for what to keep and hand off.",
   "author": { "name": "Nawapol Tanwiboon" },
   "homepage": "https://ctx.nawapolt.com",
@@ -23,7 +23,7 @@
     "capture": {
       "type": "boolean",
       "title": "Quiet capture",
-      "description": "In a folder bound to a project, note what the team should know when a conversation is compacted or ends (a small model reads it, on your plan), and the files you make or change. Nothing is sent until you choose. Off: none of this happens; sharing on request still works.",
+      "description": "In a folder bound to a project, note what the team should know when a conversation is compacted or ends (a small model reads it, on your plan), and the files you make or change. What is noted, and each file's name, size, path (starting with the folder's own name) and fingerprint (a hash), wait in your own queue on the server, seen only by you until you approve them; a file's content stays on this computer until then. `queue: local` in a folder's .ctxsync.yml keeps it all on this computer. Off: none of this happens; sharing on request still works.",
       "default": true
     }
   }

@@ -3,7 +3,8 @@
     "context-sync": {
       "type": "http",
       "url": "${user_config.url}/mcp",
-      "headersHelper": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/ctx_auth.py\" header"
+      "headersHelper": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" auth header",
+      "headers": { "X-Ctxsync-Plugin": "0.18.0" }
     }
   }
 }
