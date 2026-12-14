@@ -4,7 +4,7 @@
       "type": "http",
       "url": "${user_config.url}/mcp",
       "headersHelper": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" auth header",
-      "headers": { "X-Ctxsync-Plugin": "0.18.0" }
+      "headers": { "X-Ctxsync-Plugin": "0.19.0" }
     }
   }
 }

@@ -141,6 +141,60 @@ def _file():
     return Path(os.environ.get('CTXSYNC_CREDENTIALS_FILE') or Path.home() / '.config' / 'context-sync' / 'credentials.json')
 
 
+def _clients_file():
+    """This computer's registration per server URL (client ids are not secrets): kept through logout and a refused
+    refresh, so logging in again is the same connection on the web, not one more (14 Dec 2026)."""
+    f = _file()
+    return f.with_name(f'{f.stem}.clients.json')
+
+
+# What a registration asks for. A later plugin asking for more (a scope, a grant type) registers anew rather than
+# reusing a client the server registered for less: that login adds one connection on the web, on purpose.
+REGISTRATION = {'application_type': 'native', 'token_endpoint_auth_method': 'none',
+                'grant_types': ['authorization_code', 'refresh_token'], 'response_types': ['code'], 'scope': SCOPE}
+_FINGERPRINT = hashlib.sha256(json.dumps(REGISTRATION, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _known_client(srv):
+    try:
+        got = json.loads(_clients_file().read_text(encoding='utf-8')).get(srv)
+        ok = isinstance(got, dict) and got.get('fp') == _FINGERPRINT and isinstance(got.get('id'), str) and got['id']
+        return got['id'] if ok else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _remember_client(srv, cid):
+    """Best effort, under the auth lock, written whole: a file that cannot be written costs only the reuse."""
+    f = _clients_file()
+    with contextlib.suppress(OSError), locked():
+        try:
+            allc = json.loads(f.read_text(encoding='utf-8'))
+            allc = allc if isinstance(allc, dict) else {}
+        except (OSError, ValueError):
+            allc = {}
+        allc[srv] = {'id': cid, 'fp': _FINGERPRINT}
+        tmp = f.with_name(f.name + '.tmp')
+        tmp.write_text(json.dumps(allc), encoding='utf-8')
+        replace(tmp, f)
+
+
+def _client_gone(md, cid, redirect, resource):
+    """Whether the server no longer knows this registration. A token request with a made-up code is answered
+    invalid_client for an unknown client and invalid_grant for a known one (measured, test/contract/oauth.ts).
+    Anything else (offline, another answer) keeps the registration: the login then fails as it would have."""
+    try:
+        _request(md['token_endpoint'], form={
+            'grant_type': 'authorization_code', 'code': 'probe', 'redirect_uri': redirect, 'client_id': cid,
+            'code_verifier': 'x' * 43, 'resource': resource})
+    except urllib.error.HTTPError as e:
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            return json.loads(e.read().decode() or '{}').get('error') == 'invalid_client'
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def _keychain():
     return sys.platform == 'darwin' and not os.environ.get('CTXSYNC_CREDENTIALS_FILE')
 
@@ -299,10 +353,17 @@ def login():
     resource, md = _metadata(srv)
     httpd = http.server.HTTPServer(('127.0.0.1', 0), _Callback)
     redirect = f'http://127.0.0.1:{httpd.server_address[1]}/callback'
-    client = _request(md['registration_endpoint'], body={
-        'client_name': f'Claude Code ({socket.gethostname().split(".")[0]})', 'redirect_uris': [redirect],
-        'token_endpoint_auth_method': 'none', 'grant_types': ['authorization_code', 'refresh_token'],
-        'response_types': ['code'], 'scope': SCOPE})
+    # One registration per computer and server: a native client may come back on any loopback port (RFC 8252), so
+    # the next login reuses it. Registered again only when the server no longer knows it.
+    cid = _known_client(srv)
+    if cid and _client_gone(md, cid, redirect, resource):
+        cid = None
+    if not cid:
+        cid = _request(md['registration_endpoint'], body={
+            'client_name': f'Claude Code ({socket.gethostname().split(".")[0]})', 'redirect_uris': [redirect],
+            **REGISTRATION})['client_id']
+        _remember_client(srv, cid)
+    client = {'client_id': cid}
     verifier = secrets.token_urlsafe(48)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
     state = secrets.token_urlsafe(24)
